@@ -227,7 +227,6 @@ def smoke(source, version, registry=None):
         status = mcp_status(pi, repo, unavailable)
         require("tiber: connected" in status, status)
         require(binary_identity(binary) == identity, "warm startup replaced the binary")
-        run(binary, "init", cwd=repo, env=env)
         output = run(
             pi,
             "--mode",
@@ -250,6 +249,7 @@ def smoke(source, version, registry=None):
         require(
             [(item["toolName"], item["isError"]) for item in results]
             == [
+                ("mcp__tiber__tiber_init", False),
                 ("mcp__tiber__tiber_create", False),
                 ("mcp__tiber__tiber_show", False),
                 ("tiber_pi_smoke", False),
@@ -257,7 +257,7 @@ def smoke(source, version, registry=None):
             json.dumps(results),
         )
         print(
-            "Warm launch reused the binary; Pi discovered, created and read back a task",
+            "Warm launch reused the binary; Pi initialized Tiber, created and read back a task",
             flush=True,
         )
 
@@ -267,6 +267,7 @@ def smoke(source, version, registry=None):
         before_remove = run(
             "git", "ls-remote", "origin", "refs/heads/tiber", cwd=repo, env=env
         )
+        require(before_remove.strip(), "MCP operations did not publish the Tiber ref")
         run(pi, "remove", source, cwd=repo, env=env)
         status = mcp_status(pi, repo, env)
         require("tiber:" not in status, status)

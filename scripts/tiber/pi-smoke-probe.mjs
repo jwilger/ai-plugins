@@ -11,12 +11,18 @@ export default function (pi) {
     parameters: Type.Object({}),
     reachesTools: () => ["mcp__tiber"],
     async execute(_id, _args, _signal, _update, ctx) {
+      const init = "mcp__tiber__tiber_init";
       const create = "mcp__tiber__tiber_create";
       const show = "mcp__tiber__tiber_show";
       const discovered = pi.getAllTools().map(({ name }) => name);
-      if (!discovered.includes(create) || !discovered.includes(show)) {
-        throw new Error("Tiber create and show tools were not discovered");
+      if (![init, create, show].every((tool) => discovered.includes(tool))) {
+        throw new Error(
+          "Tiber init, create and show tools were not discovered",
+        );
       }
+      const initialized = await ctx.executeTool(init, {});
+      if (initialized.isError)
+        throw new Error(JSON.stringify(initialized.result.content));
       const title = "Created by Pi smoke test";
       const created = await ctx.executeTool(create, { title });
       if (created.isError)
@@ -34,7 +40,10 @@ export default function (pi) {
       }
       return {
         content: [
-          { type: "text", text: "Tiber task created and read back through Pi" },
+          {
+            type: "text",
+            text: "Tiber initialized; task created and read back through Pi",
+          },
         ],
       };
     },

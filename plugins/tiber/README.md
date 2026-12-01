@@ -22,16 +22,20 @@ creating the top-level tasks for the rename/merge work.
 
 ### Pi (Linux x86_64)
 
-With Pi 1.7.0 and its built-in MCP support enabled, install the first
-Pi-enabled Tiber release:
+With Pi 1.7.0 and its built-in MCP support enabled, install
+[`pi-tiber` from npm](https://www.npmjs.com/package/pi-tiber):
 
 ```shell
-pi install git:github.com/jwilger/ai-plugins@tiber-v1.6.0
+pi install npm:pi-tiber
 ```
 
-The Git package exposes only Tiber. On the next normal Pi launch, Tiber's
-launcher downloads the matching native release and checks its SHA-256 before
-starting the stdio MCP server. This needs HTTPS access and standard Linux tools
+To pin this release, use `pi install npm:pi-tiber@1.6.1` instead. If you
+installed the original Git package, remove it first with
+`pi remove git:github.com/jwilger/ai-plugins@tiber-v1.6.0` so only one copy
+registers the server.
+
+On the next normal Pi launch, Tiber's launcher downloads the matching native
+release and checks its SHA-256 before starting the stdio MCP server. This needs HTTPS access and standard Linux tools
 including Bash, Git, `curl`, `tar`, `sha256sum`, and `flock`. Later launches reuse
 the versioned binary. No Codex install, global `tiber` command, or `pi mcp add`
 is needed.
@@ -44,20 +48,24 @@ network access, the selected release, and the listed dependencies, then restart
 Pi. For repositories that need SSH or signing, start Pi from a shell with the
 current credentials; the package does not save an SSH socket path.
 
-Installing and launching the package do not initialize a task board. For a new
-board, launch Pi once to provision the binary, then explicitly run this command
-from the repository checkout:
+Installing and launching the package do not initialize a task board. To set up
+an uninitialized board, start Pi in the repository and ask it to initialize
+Tiber using the `tiber.init` MCP tool. No shell command is needed. If you prefer
+the CLI, launch Pi once to provision the binary, then run the following from the
+repository checkout (replace `1.6.1` if you installed a different version):
 
 ```shell
-"${XDG_DATA_HOME:-$HOME/.local/share}/pi/ai-plugins/tiber/1.6.0/linux-x86_64/tiber" init
+"${XDG_DATA_HOME:-$HOME/.local/share}/pi/ai-plugins/tiber/1.6.1/linux-x86_64/tiber" init
 ```
 
-The release tag is pinned. To upgrade, use `pi remove` with the old source and
-`pi install` with the new published `tiber-v…` tag, then restart Pi. To uninstall
-without replacing it:
+For an unpinned install, upgrade with `pi update --extensions`, then restart
+Pi. To change a pinned version, remove the old source and install the new one.
+To uninstall, pass the source you installed to `pi remove`:
 
 ```shell
-pi remove git:github.com/jwilger/ai-plugins@tiber-v1.6.0
+pi remove npm:pi-tiber
+# For a version-pinned install instead:
+pi remove npm:pi-tiber@1.6.1
 ```
 
 After restart, Pi no longer registers the package's server. Task data, user MCP
