@@ -1,0 +1,126 @@
+name: Release Tiber for Pi to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Tiber release tag (for example, tiber-v1.6.0)
+        required: true
+        type: string
+      stage:
+        description: Stage on npm (default is build and test only)
+        type: boolean
+        default: false
+      bootstrap:
+        description: Use the temporary stage-only npm token
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release-tiber-npm
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    if: >-
+      github.repository == 'jwilger/ai-plugins' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify public release and its exact CI commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          part='(0|[1-9][0-9]*)'
+          [[ "$TAG" =~ ^tiber-v$part\.$part\.$part$ ]]
+          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$sha" HEAD
+          archive="$TAG-linux-x86_64.tar.gz"
+          gh api "repos/$GH_REPO/releases/tags/$TAG" |
+            jq -e --arg tag "$TAG" --arg archive "$archive" '
+              .tag_name == $tag and (.draft or .prerelease | not) and
+              ([.assets[].name] | contains([$archive, $archive + ".sha256"]))
+            ' >/dev/null
+          gh api --method GET "repos/$GH_REPO/actions/workflows/ci.yml/runs" \
+            -f head_sha="$sha" |
+            jq -e --arg sha "$sha" '
+              any(.workflow_runs[]; .head_sha == $sha and
+                .head_branch == "main" and .event == "push" and
+                .conclusion == "success")
+            ' >/dev/null
+          echo "Verified $TAG at $sha"
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26.12.1'
+          package-manager-cache: false
+
+      - name: Pack and smoke-test the exact tarball
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          bash scripts/tiber/pack-pi-npm.sh "$TAG" "$RUNNER_TEMP/tiber-npm"
+          npm install --prefix "$RUNNER_TEMP/pi" --no-audit --no-fund \
+            --ignore-scripts \
+            @earendil-works/pi-coding-agent@1.7.0
+          export PATH="$RUNNER_TEMP/pi/node_modules/.bin:$PATH"
+          tarball="$RUNNER_TEMP/tiber-npm/pi-tiber-${TAG#tiber-v}.tgz"
+          python3 scripts/tiber/pi-smoke.py --npm-tarball "$tarball"
+
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: pi-tiber-npm
+          path: ${{ runner.temp }}/tiber-npm/*.tgz
+          if-no-files-found: error
+          retention-days: 7
+
+  stage:
+    if: inputs.stage
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      # actions/download-artifact v8.0.2
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: pi-tiber-npm
+          path: dist
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '26.12.1'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Stage the verified tarball for npm maintainer approval
+        env:
+          TAG: ${{ inputs.tag }}
+          BOOTSTRAP: ${{ inputs.bootstrap }}
+          NODE_AUTH_TOKEN: >-
+            ${{ inputs.bootstrap && secrets.NPM_BOOTSTRAP_TOKEN || '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$BOOTSTRAP" == true && -z "$NODE_AUTH_TOKEN" ]]; then
+            echo 'Set the temporary NPM_BOOTSTRAP_TOKEN secret.' >&2
+            exit 1
+          fi
+          npm stage publish "./dist/pi-tiber-${TAG#tiber-v}.tgz" \
+            --access public --ignore-scripts

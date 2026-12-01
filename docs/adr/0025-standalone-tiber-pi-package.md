@@ -3,7 +3,8 @@
 ## Status
 
 Accepted. Extends [ADR-0020](0020-independent-tiber-plugin.md) for Tiber only;
-Development System's experimental Pi package remains retired.
+Development System's experimental Pi package remains retired. The later
+[ADR-0026](0026-tiber-pi-npm-channel.md) adds a separate npm channel.
 
 ## Date
 

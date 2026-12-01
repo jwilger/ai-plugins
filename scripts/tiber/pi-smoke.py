@@ -1,14 +1,19 @@
 #!/usr/bin/env python3
 """Exercise an exact Tiber package release using real Pi and disposable Git repos."""
 
+import argparse
+import base64
 import hashlib
 import json
 import os
 import shutil
 import subprocess
-import sys
+import tarfile
 import tempfile
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -64,14 +69,90 @@ def mcp_status(pi, repo, env):
         return "\n".join(messages)
 
 
-def main(source=None):
-    try:
-        version = json.loads((ROOT / "plugins/tiber/plugin.json").read_text())[
-            "version"
-        ]
-    except (OSError, ValueError, KeyError) as error:
-        raise RuntimeError("Could not read the Tiber plugin version") from error
-    source = source or f"git:github.com/jwilger/ai-plugins@tiber-v{version}"
+@contextmanager
+def npm_registry(tarball, version):
+    """Serve the exact candidate via npm's normal named-package install path."""
+    archive = tarball.read_bytes()
+    integrity = "sha512-" + base64.b64encode(hashlib.sha512(archive).digest()).decode()
+
+    class Registry(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            pass
+
+        def do_GET(self):
+            if self.path == "/pi-tiber":
+                package = {"name": "pi-tiber", "version": version}
+                body = json.dumps(
+                    {
+                        "name": "pi-tiber",
+                        "dist-tags": {"latest": version},
+                        "versions": {
+                            version: {
+                                **package,
+                                "dist": {
+                                    "tarball": f"{url}/package.tgz",
+                                    "integrity": integrity,
+                                },
+                            }
+                        },
+                    }
+                ).encode()
+                content_type = "application/json"
+            elif self.path == "/package.tgz":
+                body = archive
+                content_type = "application/octet-stream"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Registry) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield url
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", nargs="?", help="Pi package source")
+    parser.add_argument("--npm-tarball", type=Path, help="Test an unpublished npm pack")
+    args = parser.parse_args()
+    if args.npm_tarball and args.source:
+        parser.error("choose either a Pi source or --npm-tarball")
+    if args.npm_tarball:
+        try:
+            with tarfile.open(args.npm_tarball, "r:gz") as archive:
+                manifest = archive.extractfile("package/package.json")
+                if manifest is None:
+                    raise RuntimeError("Missing npm package manifest")
+                package = json.load(manifest)
+        except (OSError, ValueError, KeyError, tarfile.TarError) as error:
+            raise RuntimeError("Could not read the npm package manifest") from error
+        require(package["name"] == "pi-tiber", "Expected a pi-tiber tarball")
+        version = package["version"]
+        with npm_registry(args.npm_tarball, version) as url:
+            smoke(f"npm:pi-tiber@{version}", version, url)
+    else:
+        try:
+            version = json.loads((ROOT / "plugins/tiber/plugin.json").read_text())[
+                "version"
+            ]
+        except (OSError, ValueError, KeyError) as error:
+            raise RuntimeError("Could not read the Tiber plugin version") from error
+        source = args.source or f"git:github.com/jwilger/ai-plugins@tiber-v{version}"
+        smoke(source, version)
+
+
+def smoke(source, version, registry=None):
     pi = shutil.which("pi")
     require(pi, "Pi must be installed on PATH")
     # Exclude existing Codex/Tiber commands while retaining normal OS utilities.
@@ -102,6 +183,12 @@ def main(source=None):
             GIT_CONFIG_NOSYSTEM="1",
             GIT_CONFIG_GLOBAL="/dev/null",
         )
+        if registry:
+            env.update(
+                npm_config_registry=registry,
+                npm_config_globalconfig="/dev/null",
+                npm_config_userconfig=str(home / ".npmrc"),
+            )
         require(
             not shutil.which("codex", path=path)
             and not shutil.which("tiber", path=path),
@@ -226,4 +313,4 @@ def binary_identity(binary):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:])
+    main()
