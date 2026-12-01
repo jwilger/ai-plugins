@@ -8,37 +8,50 @@ packed artifact with real Pi and uploads it without writing to npm.
 
 ## First release only
 
-1. In npm account settings, create a short-lived granular token with **Read
-   and write (stage only)** access that permits creating the new unscoped
-   `pi-tiber` package. npm requires access to **All packages** for a new
-   unscoped name. Do not enable bypass 2FA. Store it as the repository
-   Actions secret `NPM_BOOTSTRAP_TOKEN`; do not paste it in chat or in the
-   workflow dispatch form.
-2. Dispatch with `tag=tiber-v1.6.0`, `stage=true`, and `bootstrap=true`:
+npm requires the package to exist before Trusted Publishing can be configured.
+Create it by staging the tested Actions artifact from an interactive maintainer
+session. Do not create an npm token or put npm credentials in GitHub Actions.
+
+1. Use a successful build-only run for the initial release tag. Download the
+   `pi-tiber-npm` artifact from that run; do not rebuild it. For `tiber-v1.6.0`,
+   the verified run is
+   [46740047203](https://github.com/jwilger/ai-plugins/actions/runs/46740047203).
+   If the artifact has expired, dispatch a new build-only run for the same tag
+   and use its run ID instead.
 
    ```shell
-   gh workflow run release-tiber-npm.yml --ref main \
-     -f tag=tiber-v1.6.0 -f stage=true -f bootstrap=true
+   dist=$(mktemp -d)
+   gh run download 46740047203 --repo jwilger/ai-plugins \
+     --name pi-tiber-npm --dir "$dist"
+   ```
+
+2. Sign in interactively and stage the exact tarball:
+
+   ```shell
+   nix develop -c npm login --registry=https://registry.npmjs.org
+   nix develop -c npm stage publish "$dist/pi-tiber-1.6.0.tgz" \
+     --registry=https://registry.npmjs.org --access public --ignore-scripts
    ```
 
 3. Review the staged artifact in npm's **Staged Packages** tab and approve it
    with 2FA. A `0.0.0-stage` placeholder does not mean `1.6.0` is available.
-4. Revoke the token on npm and delete the GitHub secret. In the `pi-tiber`
-   package settings on npm, add a GitHub Actions trusted publisher with
-   organization/user `jwilger`, repository `ai-plugins`, workflow filename
-   `release-tiber-npm.yml`, and no environment name. Leave direct publish and
-   dist-tag writes disabled. Follow npm's current setup instructions for
-   verifying the new connection on its first use.
 
 See [npm staged publishing](https://docs.npmjs.com/staged-publishing/) and
 [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/).
 
 ## Subsequent releases
 
+When the first OIDC release is ready, add a GitHub Actions trusted publisher
+in the `pi-tiber` package settings on npm: organization/user `jwilger`,
+repository `ai-plugins`, workflow filename `release-tiber-npm.yml`, and no
+environment name. Leave direct publish and dist-tag writes disabled. npm
+expires a new connection if it is not validated within two days, so set it up
+when you're ready to use it.
+
 Dispatch from `main` with the requested Tiber release tag and `stage=true`.
-Leave `bootstrap` disabled. GitHub OIDC authenticates the workflow to npm;
-there is no npm secret to retain. Review and approve each staged version on
-npm with 2FA. Never move a released tag to republish a version.
+GitHub OIDC authenticates the workflow to npm without an npm secret. Review and
+approve each staged version on npm with 2FA. Never move a released tag to
+republish a version.
 
 After approval, verify the requested version resolves publicly and smoke-test
 it from a checkout whose `plugins/tiber/plugin.json` has that version. For

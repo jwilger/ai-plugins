@@ -11,10 +11,6 @@ on:
         description: Stage on npm (default is build and test only)
         type: boolean
         default: false
-      bootstrap:
-        description: Use the temporary stage-only npm token
-        type: boolean
-        default: false
 
 permissions: {}
 
@@ -110,17 +106,10 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
-      - name: Stage the verified tarball for npm maintainer approval
+      - name: Stage the verified tarball through npm Trusted Publishing
         env:
           TAG: ${{ inputs.tag }}
-          BOOTSTRAP: ${{ inputs.bootstrap }}
-          NODE_AUTH_TOKEN: >-
-            ${{ inputs.bootstrap && secrets.NPM_BOOTSTRAP_TOKEN || '' }}
         run: |
           set -euo pipefail
-          if [[ "$BOOTSTRAP" == true && -z "$NODE_AUTH_TOKEN" ]]; then
-            echo 'Set the temporary NPM_BOOTSTRAP_TOKEN secret.' >&2
-            exit 1
-          fi
           npm stage publish "./dist/pi-tiber-${TAG#tiber-v}.tgz" \
             --access public --ignore-scripts

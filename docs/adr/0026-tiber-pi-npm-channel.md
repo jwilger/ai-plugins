@@ -3,7 +3,9 @@
 ## Status
 
 Accepted. Extends [ADR-0025](0025-standalone-tiber-pi-package.md) with an npm
-channel; the tagged Git channel remains supported.
+channel; the tagged Git channel remains supported. Its first-release
+credential decision is superseded by
+[ADR-0027](0027-tiber-pi-npm-token-free-ci.md).
 
 ## Context
 
