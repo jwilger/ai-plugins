@@ -6,11 +6,11 @@ screenshots and pointer tasks. Codex and Linux x86_64 are the required targets.
 
 ## Plugin catalog
 
-| Plugin                                                                   | Harness | Description                                                                                  | Version |
-| ------------------------------------------------------------------------ | ------- | -------------------------------------------------------------------------------------------- | ------- |
-| [development-system](plugins/development-system/README.md)               | Codex   | Advisory repository setup, structured multi-agent review, and delivery workflow.             | 10.3.7  |
-| [tiber](plugins/tiber/README.md)                                         | Codex   | Independent Git-backed task board, CLI, MCP server, and dashboard.                           | 1.5.3   |
-| [hyprland-computer-control](plugins/hyprland-computer-control/README.md) | Codex   | Guarded screenshots and pointer actions for an authorized local Hyprland on Wayland session. | 0.1.4   |
+| Plugin                                                                   | Harness   | Description                                                                                  | Version |
+| ------------------------------------------------------------------------ | --------- | -------------------------------------------------------------------------------------------- | ------- |
+| [development-system](plugins/development-system/README.md)               | Codex     | Advisory repository setup, structured multi-agent review, and delivery workflow.             | 10.3.7  |
+| [tiber](plugins/tiber/README.md)                                         | Codex, Pi | Independent Git-backed task board, CLI, MCP server, and dashboard.                           | 1.6.0   |
+| [hyprland-computer-control](plugins/hyprland-computer-control/README.md) | Codex     | Guarded screenshots and pointer actions for an authorized local Hyprland on Wayland session. | 0.1.4   |
 
 ## Using the marketplace (Codex)
 
@@ -46,6 +46,12 @@ requires the separately installed Tiber companion. Setup also generates
 and installs a stack-specific project Lefthook configuration with both
 pre-commit and pre-push jobs; installed workflow guidance relies on those Git
 hooks rather than duplicating their verification commands manually.
+
+## Using Tiber with Pi
+
+The [standalone Tiber package](plugins/tiber/README.md#pi-linux-x86_64) installs
+via `pi install` on Linux x86_64. It provisions the native binary and makes its
+MCP tools available without Codex. The rest of the marketplace is Codex-only.
 
 ## Using the plugins well
 

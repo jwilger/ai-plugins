@@ -1,6 +1,11 @@
 {
   "name": "ai-plugins",
   "private": true,
+  "pi": {
+    "extensions": [
+      "./plugins/tiber/pi/extension.ts"
+    ]
+  },
   "engines": {
     "node": ">=22.22.0"
   },

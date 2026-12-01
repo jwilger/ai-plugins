@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Pi runs stdio servers in the session directory, not the package directory.
+# Ignore inherited Codex context and keep that working directory explicit.
+unset PLUGIN_ROOT
+TIBER_REPOSITORY_ROOT="$(pwd -P)"
+export TIBER_REPOSITORY_ROOT TIBER_AGENT_FORWARDING=current-session
+plugin_root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+exec "$plugin_root/bin/tiber" mcp stdio
