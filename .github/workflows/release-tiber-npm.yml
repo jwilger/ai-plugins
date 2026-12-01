@@ -7,8 +7,8 @@ on:
         description: Existing Tiber release tag (for example, tiber-v1.6.0)
         required: true
         type: string
-      stage:
-        description: Stage on npm (default is build and test only)
+      publish:
+        description: Publish directly to npm (default is build and test only)
         type: boolean
         default: false
 
@@ -86,8 +86,8 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  stage:
-    if: inputs.stage
+  publish:
+    if: inputs.publish
     needs: pack
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -106,10 +106,10 @@ jobs:
           registry-url: https://registry.npmjs.org
           package-manager-cache: false
 
-      - name: Stage the verified tarball through npm Trusted Publishing
+      - name: Publish the verified tarball through npm Trusted Publishing
         env:
           TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          npm stage publish "./dist/pi-tiber-${TAG#tiber-v}.tgz" \
+          npm publish "./dist/pi-tiber-${TAG#tiber-v}.tgz" \
             --access public --ignore-scripts

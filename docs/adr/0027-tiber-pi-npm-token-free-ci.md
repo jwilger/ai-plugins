@@ -3,8 +3,9 @@
 ## Status
 
 Accepted. Supersedes the first-release credential decision in
-[ADR-0026](0026-tiber-pi-npm-channel.md); the packaging and approval gates
-remain in place.
+[ADR-0026](0026-tiber-pi-npm-channel.md). The staged approval requirement for
+subsequent releases is superseded by
+[ADR-0028](0028-tiber-pi-npm-direct-oidc.md).
 
 ## Decision
 

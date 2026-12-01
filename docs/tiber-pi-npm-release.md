@@ -6,7 +6,7 @@ The release must have a matching native archive and checksum and passing
 trunk CI at the tagged commit. A build-only run (the default) smoke-tests the
 packed artifact with real Pi and uploads it without writing to npm.
 
-## First release only
+## First release (completed for `pi-tiber@1.6.0`)
 
 npm requires the package to exist before Trusted Publishing can be configured.
 Create it by staging the tested Actions artifact from an interactive maintainer
@@ -44,18 +44,18 @@ See [npm staged publishing](https://docs.npmjs.com/staged-publishing/) and
 When the first OIDC release is ready, add a GitHub Actions trusted publisher
 in the `pi-tiber` package settings on npm: organization/user `jwilger`,
 repository `ai-plugins`, workflow filename `release-tiber-npm.yml`, and no
-environment name. Leave direct publish and dist-tag writes disabled. npm
-expires a new connection if it is not validated within two days, so set it up
-when you're ready to use it.
+environment name. Enable **Allow npm publish** and leave dist-tag writes
+disabled. npm expires a new connection if it is not validated within two
+days, so set it up when you're ready to publish a new version.
 
-Dispatch from `main` with the requested Tiber release tag and `stage=true`.
-GitHub OIDC authenticates the workflow to npm without an npm secret. Review and
-approve each staged version on npm with 2FA. Never move a released tag to
-republish a version.
+Manually dispatch from `main` with the requested Tiber release tag and
+`publish=true`. With `publish` omitted or false, the workflow only builds and
+smoke-tests. Publishing uses GitHub OIDC without an npm secret or a per-release
+npm approval. Never move a released tag to republish a version.
 
-After approval, verify the requested version resolves publicly and smoke-test
-it from a checkout whose `plugins/tiber/plugin.json` has that version. For
-example, for the first release:
+After the publish job succeeds, verify the requested version resolves publicly
+and smoke-test it from a checkout whose `plugins/tiber/plugin.json` has that
+version. For example, to verify the original release:
 
 ```shell
 npm view pi-tiber@1.6.0 version --registry=https://registry.npmjs.org
