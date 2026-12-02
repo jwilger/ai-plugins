@@ -44,11 +44,18 @@ JS
 const tag = `${process.argv[2]}-v1.0.0`;
 const binary = `${tag}-linux-x86_64.tar.gz`;
 const source = `${tag}-source.tar.gz`;
-console.log(JSON.stringify({draft: false, assets: [binary, `${binary}.sha256`, source, `${source}.sha256`].map(name => ({name}))}));
+console.log(JSON.stringify({draft: false, immutable: true, assets: [binary, `${binary}.sha256`, source, `${source}.sha256`].map(name => ({name}))}));
 JS
     : >"$BATS_TEST_TMPDIR/output"
     run check_preflight "$plugin"
     [ "$status" -eq 0 ]
     grep -Fx existing=true "$BATS_TEST_TMPDIR/output"
   done
+}
+
+@test "a mutable published release cannot be reused for the Pi-capable Development System" {
+  printf '%s\n' '{"draft":false,"immutable":false,"assets":[{"name":"development-system-v1.0.0-linux-x86_64.tar.gz"},{"name":"development-system-v1.0.0-linux-x86_64.tar.gz.sha256"},{"name":"development-system-v1.0.0-source.tar.gz"},{"name":"development-system-v1.0.0-source.tar.gz.sha256"}]}' >"$BATS_TEST_TMPDIR/release.json"
+  run check_preflight development-system
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"is mutable; use a new version"* ]]
 }

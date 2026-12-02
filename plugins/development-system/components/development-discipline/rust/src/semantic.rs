@@ -4,7 +4,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{self, Read},
-    os::unix::fs::OpenOptionsExt,
+    os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::Path,
 };
 
@@ -368,7 +368,30 @@ fn config_too_large() -> ConfigState {
     ConfigState::Invalid("development_system.config_too_large".to_string())
 }
 
-pub(crate) fn read_setup_snapshot(path: &Path) -> io::Result<String> {
+pub(crate) struct SetupFileSnapshot {
+    pub(crate) text: String,
+    pub(crate) metadata: fs::Metadata,
+}
+
+impl SetupFileSnapshot {
+    pub(crate) fn identity(&self) -> (u64, u64, u32, u64, i64, i64) {
+        setup_file_identity(&self.metadata)
+    }
+}
+
+fn setup_file_identity(metadata: &fs::Metadata) -> (u64, u64, u32, u64, i64, i64) {
+    // Exclude ctime and link count: our backup hard link changes both.
+    (
+        metadata.dev(),
+        metadata.ino(),
+        metadata.mode(),
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+    )
+}
+
+pub(crate) fn read_setup_snapshot(path: &Path) -> io::Result<SetupFileSnapshot> {
     // Check the descriptor, not just the path that was inspected before open.
     let file = fs::OpenOptions::new()
         .read(true)
@@ -384,7 +407,18 @@ pub(crate) fn read_setup_snapshot(path: &Path) -> io::Result<String> {
     if metadata.len() > MAX_CONFIG_BYTES {
         return Err(snapshot_too_large());
     }
-    read_bounded_text(file)
+    let text = read_bounded_text(file)?;
+    let current = fs::symlink_metadata(path).map_err(|error| {
+        if error.kind() == io::ErrorKind::NotFound {
+            io::Error::other("file removed while reading")
+        } else {
+            error
+        }
+    })?;
+    if setup_file_identity(&current) != setup_file_identity(&metadata) {
+        return Err(io::Error::other("file changed while reading"));
+    }
+    Ok(SetupFileSnapshot { text, metadata })
 }
 
 fn snapshot_too_large() -> io::Error {

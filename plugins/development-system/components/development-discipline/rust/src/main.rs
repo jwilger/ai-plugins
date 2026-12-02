@@ -14729,11 +14729,9 @@ fn call_semantic_tool(
             config["final_review_protocol"] = final_review_protocol_attestation();
             Ok(semantic_result(config))
         }
-        "setup.preview" => Ok(semantic_result(semantic_setup_preview(
-            &project_root,
-            arguments,
-            harness,
-        )?)),
+        "setup.preview" => Ok(semantic_result(
+            semantic_setup_preview(&project_root, arguments, harness)?.0,
+        )),
         "setup.apply" => apply_setup(&project_root, arguments, harness).map(semantic_result),
         _ => Err(format!("unsupported tool: {name}")),
     }
@@ -14747,7 +14745,7 @@ fn apply_setup(
     if arguments.get("confirmed") != Some(&Value::Bool(true)) {
         return Err("development_system.setup_confirmation_required".to_string());
     }
-    let preview = semantic_setup_preview(project_root, arguments, harness)?;
+    let (preview, snapshots) = semantic_setup_preview(project_root, arguments, harness)?;
     let expected = arguments
         .get("preview_identity")
         .and_then(Value::as_str)
@@ -14789,6 +14787,7 @@ fn apply_setup(
             apply_pi_setup(
                 project_root,
                 &preview,
+                &snapshots,
                 configuration_changed.then_some(configuration),
             )?,
             json!({ "harness": "pi", "mcp_settings_changed": false }),
@@ -14969,28 +14968,49 @@ fn pi_setup_staging_directory(project_root: &Path) -> io::Result<PathBuf> {
     ))
 }
 
-fn stage_pi_setup_file(staged: &Path, destination: &Path, content: &str) -> io::Result<bool> {
-    let existing = match fs::symlink_metadata(destination) {
-        Ok(metadata) if metadata.is_file() => Some(metadata),
-        Ok(_) => {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "not a regular file",
-            ))
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error),
-    };
+#[derive(Default)]
+struct PiSetupSnapshots {
+    config: Option<semantic::SetupFileSnapshot>,
+    hooks: Option<semantic::SetupFileSnapshot>,
+}
+
+fn stage_pi_setup_file(
+    staged: &Path,
+    existing: Option<&semantic::SetupFileSnapshot>,
+    content: &str,
+) -> io::Result<()> {
     fs::write(staged, content)?;
-    if let Some(metadata) = &existing {
-        fs::set_permissions(staged, metadata.permissions())?;
+    if let Some(existing) = existing {
+        fs::set_permissions(staged, existing.metadata.permissions())?;
     }
-    Ok(existing.is_some())
+    Ok(())
+}
+
+fn pi_setup_file_matches(path: &Path, expected: Option<&semantic::SetupFileSnapshot>) -> bool {
+    match (semantic::read_setup_snapshot(path), expected) {
+        (Ok(current), Some(expected)) => {
+            current.identity() == expected.identity() && current.text == expected.text
+        }
+        (Err(error), None) => error.kind() == io::ErrorKind::NotFound,
+        _ => false,
+    }
+}
+
+fn publish_pi_setup_file(staged: &Path, destination: &Path, existed: bool) -> io::Result<()> {
+    // A hard link publishes a complete file without replacing a late arrival.
+    // For existing paths, a check followed by rename (or unlink on rollback)
+    // is optimistic, not an atomic compare-and-swap against other writers.
+    if existed {
+        fs::rename(staged, destination)
+    } else {
+        fs::hard_link(staged, destination)
+    }
 }
 
 fn apply_pi_setup(
     project_root: &Path,
     preview: &Value,
+    snapshots: &PiSetupSnapshots,
     configuration: Option<&str>,
 ) -> Result<Value, String> {
     let hooks = preview["lefthook_configuration"]
@@ -15003,44 +15023,75 @@ fn apply_pi_setup(
     let staged_config = staging.join(semantic::CONFIG_FILE);
     let staged_hooks = staging.join("lefthook.yml");
     let backup_hooks = staging.join("lefthook.previous.yml");
+    let original_config = snapshots.config.as_ref();
+    let original_hooks = snapshots.hooks.as_ref();
+    let stale = |relative| format!("development_system.setup_preview_stale path={relative}");
+    let late_stale = |relative| format!("{} git_hooks_may_have_changed=true", stale(relative));
     let mut retain_backup = false;
     let result = (|| {
         if let Some(configuration) = configuration {
-            stage_pi_setup_file(&staged_config, &config_path, configuration)
+            stage_pi_setup_file(&staged_config, original_config, configuration)
                 .map_err(stage_failed)?;
         }
-        let had_hooks =
-            stage_pi_setup_file(&staged_hooks, &hooks_path, hooks).map_err(stage_failed)?;
-        if had_hooks {
+        stage_pi_setup_file(&staged_hooks, original_hooks, hooks).map_err(stage_failed)?;
+        let published_hooks = semantic::read_setup_snapshot(&staged_hooks).map_err(stage_failed)?;
+        reject_pi_lefthook_overrides(project_root)?;
+        if !pi_setup_file_matches(&config_path, original_config) {
+            return Err(stale(semantic::CONFIG_FILE));
+        }
+        if !pi_setup_file_matches(&hooks_path, original_hooks) {
+            return Err(stale("lefthook.yml"));
+        }
+        if original_hooks.is_some() {
             // Retain the original inode (including its exact bytes and mode).
             // The installer sees only the replacement at the public path.
             fs::hard_link(&hooks_path, &backup_hooks).map_err(stage_failed)?;
+            if !pi_setup_file_matches(&backup_hooks, original_hooks)
+                || !pi_setup_file_matches(&hooks_path, original_hooks)
+            {
+                return Err(stale("lefthook.yml"));
+            }
         }
-        reject_pi_lefthook_overrides(project_root)?;
-        fs::rename(&staged_hooks, &hooks_path).map_err(stage_failed)?;
+        publish_pi_setup_file(&staged_hooks, &hooks_path, original_hooks.is_some()).map_err(
+            |error| match error.kind() {
+                io::ErrorKind::AlreadyExists => stale("lefthook.yml"),
+                _ => stage_failed(error),
+            },
+        )?;
         let installed = install_project_lefthook(project_root, SetupHarness::Pi).and_then(|()| {
             reject_pi_lefthook_overrides(project_root)
                 .map_err(|error| format!("{error} git_hooks_may_have_changed=true"))?;
+            // An editor may still have the old inode open and save through it
+            // while Lefthook installs. Roll back rather than discard that edit.
+            if !pi_setup_file_matches(&hooks_path, Some(&published_hooks))
+                || (original_hooks.is_some() && !pi_setup_file_matches(&backup_hooks, original_hooks))
+            {
+                return Err(late_stale("lefthook.yml"));
+            }
+            if !pi_setup_file_matches(&config_path, original_config) {
+                return Err(late_stale(semantic::CONFIG_FILE));
+            }
             if configuration.is_some() {
-                fs::rename(&staged_config, &config_path).map_err(|error| {
-                    format!("development_system.setup_write_failed git_hooks_may_have_changed=true source={error}")
-                })?;
+                publish_pi_setup_file(&staged_config, &config_path, original_config.is_some())
+                    .map_err(|error| match error.kind() {
+                        io::ErrorKind::AlreadyExists => late_stale(semantic::CONFIG_FILE),
+                        _ => format!("development_system.setup_write_failed git_hooks_may_have_changed=true source={error}"),
+                    })?;
             }
             Ok(())
         });
         if let Err(error) = installed {
             // Only the project files are in this transaction, not Git's hook
             // directory (the installer may already have changed it).
-            let rollback = if had_hooks {
+            let rollback = if !pi_setup_file_matches(&hooks_path, Some(&published_hooks)) {
+                Err(io::Error::other("development_system.setup_preview_stale"))
+            } else if original_hooks.is_some() {
                 fs::rename(&backup_hooks, &hooks_path)
             } else {
-                match fs::remove_file(&hooks_path) {
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-                    result => result,
-                }
+                fs::remove_file(&hooks_path)
             };
             if let Err(rollback_error) = rollback {
-                retain_backup = had_hooks;
+                retain_backup = original_hooks.is_some();
                 let recovery = if retain_backup {
                     format!(" backup={}", backup_hooks.display())
                 } else {
@@ -15385,7 +15436,7 @@ fn semantic_setup_preview(
     project_root: &Path,
     arguments: &Value,
     harness: SetupHarness,
-) -> Result<Value, String> {
+) -> Result<(Value, PiSetupSnapshots), String> {
     if !project_root.join(".git").exists() {
         return Err("development_system.setup_git_repository_required".to_string());
     }
@@ -15394,14 +15445,19 @@ fn semantic_setup_preview(
         reject_pi_lefthook_overrides(project_root)?;
     }
     validate_setup_write_paths(project_root, harness)?;
-    let read = |relative: &str| {
+    let mut snapshots = PiSetupSnapshots::default();
+    let read = |relative: &str, snapshot: &mut Option<semantic::SetupFileSnapshot>| {
         let path = project_root.join(relative);
         match harness {
             SetupHarness::Codex => fs::read_to_string(path),
-            SetupHarness::Pi => semantic::read_setup_snapshot(&path),
+            SetupHarness::Pi => semantic::read_setup_snapshot(&path).map(|observed| {
+                let text = observed.text.clone();
+                *snapshot = Some(observed);
+                text
+            }),
         }
     };
-    let existing = match read(semantic::CONFIG_FILE) {
+    let existing = match read(semantic::CONFIG_FILE, &mut snapshots.config) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => {
@@ -15468,7 +15524,7 @@ fn semantic_setup_preview(
         .get("proposed_configuration")
         .and_then(Value::as_str)
     else {
-        return Ok(preview);
+        return Ok((preview, snapshots));
     };
     if harness == SetupHarness::Pi && configuration.len() as u64 > semantic::MAX_CONFIG_BYTES {
         return Err(format!(
@@ -15497,7 +15553,7 @@ fn semantic_setup_preview(
     if pre_commit.is_empty() || pre_push.is_empty() {
         return Err("development_system.setup_hook_command_selection_required".to_string());
     }
-    let hooks_before = read("lefthook.yml");
+    let hooks_before = read("lefthook.yml", &mut snapshots.hooks);
     let hooks_state = match &hooks_before {
         Ok(text) if text == &hooks => "current",
         Err(error) if error.kind() == io::ErrorKind::NotFound => "absent",
@@ -15543,11 +15599,17 @@ fn semantic_setup_preview(
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
     if harness == SetupHarness::Pi {
-        // Keep an empty snapshot distinct from an absent file, even if ignored.
+        // Bind file identity as well as bytes, including absence.
         file_fingerprints.push_str(&format!(
-            "\nsetup-snapshot-presence:{}:{}",
-            existing.is_some(),
-            hooks_before.is_ok()
+            "\nsetup-snapshot-identities:{:?}:{:?}",
+            snapshots
+                .config
+                .as_ref()
+                .map(semantic::SetupFileSnapshot::identity),
+            snapshots
+                .hooks
+                .as_ref()
+                .map(semantic::SetupFileSnapshot::identity),
         ));
     }
     let approval_root = match harness {
@@ -15594,7 +15656,7 @@ fn semantic_setup_preview(
         SetupHarness::Pi => json!(format!("pi:{identity}")),
     };
     preview["proposal_required"] = json!(false);
-    Ok(preview)
+    Ok((preview, snapshots))
 }
 
 fn setup_file_fingerprint(path: &Path) -> Result<String, String> {

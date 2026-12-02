@@ -562,13 +562,109 @@ fn binary_with_path(root: &Path, first: &Path) -> Command {
     command
 }
 
+fn apply_with_manual_edit(root: &Path, installer_exit: u8, edit: impl FnOnce()) -> Value {
+    let installer = failing_installer(&format!(
+        "touch installer-ready\nfor i in $(seq 500); do\n  if test -f manual-edit-done; then exit {installer_exit}; fi\n  sleep 0.01\ndone"
+    ));
+    std::thread::scope(|scope| {
+        let apply = scope.spawn(|| apply_with_installer(root, &installer));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !root.join("installer-ready").is_file() {
+            assert!(Instant::now() < deadline, "installer did not start");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        edit();
+        fs::write(root.join("manual-edit-done"), "").expect("release installer");
+        apply.join().expect("apply response")
+    })
+}
+
+#[test]
+fn pi_setup_refuses_stale_apply_after_manual_config_overwrite_during_install() {
+    for existing in [None, Some("schema_version = 3\n"), Some(PROPOSAL)] {
+        let root = repository();
+        let root = root.path();
+        let config = root.join(CONFIG);
+        let hooks = root.join("lefthook.yml");
+        if let Some(existing) = existing {
+            fs::write(&config, existing).expect("original configuration");
+        }
+        let original_hooks = b"pre-commit: {}\r\n";
+        fs::write(&hooks, original_hooks).expect("original hooks");
+        let manual = b"# manual save\nschema_version = 3\n";
+        let response = apply_with_manual_edit(root, 0, || {
+            fs::write(&config, manual).expect("manual configuration edit");
+        });
+        assert_eq!(fs::read(config).expect("preserved manual config"), manual);
+        assert_eq!(fs::read(hooks).expect("restored hooks"), original_hooks);
+        assert_eq!(
+            response["error"]["message"],
+            "development_system.setup_preview_stale path=.development-system.toml git_hooks_may_have_changed=true",
+            "{response}"
+        );
+    }
+}
+
+#[test]
+fn pi_setup_preserves_hook_edit_through_an_open_descriptor_during_install() {
+    use std::io::Write;
+
+    let root = repository();
+    let root = root.path();
+    let hooks = root.join("lefthook.yml");
+    fs::write(&hooks, b"pre-commit: {}\n").expect("original hooks");
+    let mut old_file = fs::OpenOptions::new()
+        .append(true)
+        .open(&hooks)
+        .expect("open hooks before setup");
+    let response = apply_with_manual_edit(root, 0, || {
+        old_file.write_all(b"# manual save\n").expect("save edit");
+    });
+    assert_eq!(
+        response["error"]["message"],
+        "development_system.setup_preview_stale path=lefthook.yml git_hooks_may_have_changed=true",
+        "{response}"
+    );
+    assert_eq!(
+        fs::read(&hooks).expect("preserved edited hooks"),
+        b"pre-commit: {}\n# manual save\n"
+    );
+    assert!(!root.join(CONFIG).exists());
+}
+
+#[test]
+fn pi_setup_preserves_manual_hook_overwrite_on_rollback_during_install() {
+    for existing in [true, false] {
+        let root = repository();
+        let root = root.path();
+        let hooks = root.join("lefthook.yml");
+        let original = b"# original hooks\r\npre-commit: {}";
+        if existing {
+            fs::write(&hooks, original).expect("original hooks");
+        }
+        let manual = b"# manual save\npre-push: {}\n";
+        let response = apply_with_manual_edit(root, 17, || {
+            fs::write(&hooks, manual).expect("overwrite published hooks in place");
+        });
+        assert_eq!(fs::read(hooks).expect("preserved manual hooks"), manual);
+        assert!(!root.join(CONFIG).exists());
+        let message = response["error"]["message"]
+            .as_str()
+            .expect("rollback conflict");
+        let conflict = "development_system.setup_lefthook_install_failed git_hooks_may_have_changed=true; development_system.setup_rollback_failed path=lefthook.yml source=development_system.setup_preview_stale";
+        if existing {
+            let (error, backup) = message.rsplit_once(" backup=").expect("recovery path");
+            assert_eq!(error, conflict);
+            assert_eq!(fs::read(backup).expect("recoverable original"), original);
+        } else {
+            assert_eq!(message, conflict);
+        }
+    }
+}
+
 #[test]
 fn pi_installer_failure_preserves_exact_files_and_removes_new_hook_configuration() {
-    // Rewrite the installed proposal before failing, so the test also proves
-    // the original inode was not the one exposed to the installer.
-    let installer = failing_installer(
-        "printf 'installer touched this file\\n' > lefthook.yml\nprintf 'partial hook' > .git/hooks/pre-commit",
-    );
+    let installer = failing_installer("printf 'partial hook' > .git/hooks/pre-commit");
     for existing in [true, false] {
         let root = repository();
         let root = root.path();

@@ -340,15 +340,16 @@ NODE
 
 @test "codex eval home preparation installs all marketplace plugins into cache" {
   tmp_home="$(mktemp -d)"
+  mkdir "$tmp_home/auth-source"
 
-  run node "$ROOT/scripts/evals/prepare-codex-home.mjs" "$tmp_home"
+  run env CODEX_EVAL_AUTH_HOME="$tmp_home/auth-source" node "$ROOT/scripts/evals/prepare-codex-home.mjs" "$tmp_home/eval-home" --no-seed-auth
 
   [ "$status" -eq 0 ]
-  grep -q '\[marketplaces.ai-plugins\]' "$tmp_home/config.toml"
+  grep -q '\[marketplaces.ai-plugins\]' "$tmp_home/eval-home/config.toml"
 
   while IFS= read -r plugin; do
-    grep -q "\\[plugins\\.\"${plugin}@ai-plugins\"\\]" "$tmp_home/config.toml"
-    [ -d "$tmp_home/plugins/cache/ai-plugins/$plugin" ]
+    grep -q "\\[plugins\\.\"${plugin}@ai-plugins\"\\]" "$tmp_home/eval-home/config.toml"
+    [ -d "$tmp_home/eval-home/plugins/cache/ai-plugins/$plugin" ]
   done < <(jq -r '.plugins[].name' "$ROOT/.agents/plugins/marketplace.json")
 
   rm -rf "$tmp_home"
@@ -423,7 +424,7 @@ NODE
   tmp_home="$(mktemp -d)"
   mkdir -p "$tmp_home/custom-codex"
 
-  run env HOME="$tmp_home" CODEX_HOME="$tmp_home/custom-codex" node "$ROOT/scripts/evals/prepare-codex-home.mjs" "$tmp_home/custom-codex"
+  run env -u CODEX_EVAL_AUTH_HOME HOME="$tmp_home" CODEX_HOME="$tmp_home/custom-codex" node "$ROOT/scripts/evals/prepare-codex-home.mjs" "$tmp_home/custom-codex"
 
   [ "$status" -ne 0 ]
   [[ "$output" == *"refusing to prepare auth source Codex home"* ]]
