@@ -2,6 +2,12 @@
 
 Configured repository development, task tracking, and independent review for Codex.
 
+An [experimental Pi adapter](../../docs/adr/0029-experimental-pi-development-system.md)
+adds advisory setup and read-only checkpoint status for Pi 1.7.0 on Linux
+x86_64. It does not provide Codex review or delivery parity. See the
+[Pi release runbook](../../docs/development-system-pi-release.md) for release
+and verification requirements.
+
 ## Start a project or adopt an existing one
 
 Install the plugin, restart Codex, and open the repository's primary checkout.

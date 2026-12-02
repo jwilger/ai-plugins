@@ -21,11 +21,24 @@ option, or changed detected conflicts require a fresh preview and approval.
 Every setup or reconfiguration response must cover version-matched binary
 repair, agent-authored project configuration, separately selected Lefthook
 pre-commit/pre-push jobs, and startup verification of the required MCP servers.
-Development System owns `development-discipline`; the independently installed
-Tiber plugin owns `tiber`. Default marketplace installation installs both.
+Development System owns `development-discipline`; independently installed
+Tiber owns `tiber`. Determine whether this skill was loaded by Codex or by the
+experimental Pi package before using the runtime-specific instructions below.
+Default Codex marketplace installation installs both plugins; Pi does not.
 
-1. Resolve the installed Development System plugin root relative to this skill
-   and run `scripts/install-development-system-binaries.sh --auto`. Its
+1. In Pi, run `/development-system doctor` and verify the session-scoped
+   `development-discipline` startup in Pi’s `/mcp` panel. The Pi package bundles its
+   matching executable; if missing or broken, repair by reinstalling the same
+   verified Pi pin, not by running the Codex installer. Do not add an MCP
+   registration. If the proposed configuration enables Tiber, verify the
+   independently installed `pi-tiber` companion and its `tiber` server. When
+   missing, tell the user to run `pi install npm:pi-tiber@1.6.1`, restart Pi,
+   and verify `tiber` in Pi’s `/mcp` panel before applying. Do not install the
+   companion without the user's permission. With Tiber disabled, its absence
+   is normal.
+
+   In Codex, resolve the installed Development System plugin root relative to
+   this skill and run `scripts/install-development-system-binaries.sh --auto`. Its
    SessionStart hook checks only `development-discipline-mcp` and its atomic
    version marker. Linux x86_64 downloads and SHA-256-verifies the exact release
    without Cargo; unsupported hosts use locked Cargo builds. An isolated
@@ -37,6 +50,7 @@ Tiber plugin owns `tiber`. Default marketplace installation installs both.
    version check and repair. Do not defer repair to the user or configure a
    repository whose required MCPs cannot start. A missing companion must produce
    installation guidance; disabling integration does not bypass recovery holds.
+
 2. Establish extremely frequent small coherent gated commits for every delivery
    mode. Direct-to-trunk pushes target origin’s configured trunk; PR/MR pushes
    target the selected branch; local-only commits remain local. Honor explicit
@@ -118,13 +132,22 @@ Tiber plugin owns `tiber`. Default marketplace installation installs both.
    `preview_identity` and `confirmed: true`. Old `selected_command_ids`-only
    apply calls are unsupported. Apply rejects stale previews before writing,
    writes schema-v3 `.development-system.toml` and the approved hooks, installs
-   both Git hooks using Lefthook, and removes only the old managed MCP block
-   from project `.codex/config.toml`. Each installed plugin owns its server definition in its root
-   `mcp.json`. Stop on unmanaged duplicate registrations. Setup never stages
-   or commits, and never changes global Codex, marketplace, shell or SSH
-   configuration.
+   both Git hooks using Lefthook. In Codex, it removes only the old managed MCP
+   block from project `.codex/config.toml`. Each installed Codex plugin owns its
+   server definition in its root `mcp.json`; stop on unmanaged duplicate
+   registrations. In Pi, setup does not read `.codex/config.toml` for MCP
+   migration or change either harness's MCP configuration. A persistent Pi
+   override is reported in Pi’s `/mcp` panel; do not treat its server as the
+   bundled setup service. Setup never stages or commits, and never changes
+   global Codex, marketplace, shell or SSH configuration.
 
-4. Tell the user to restart Codex. Each installed plugin starts its own MCP
+4. In Pi, tell the user to restart Pi and verify `/development-system doctor`
+   and open `/mcp` in the configured checkout. Development Discipline must
+   be available; require Tiber only if it is enabled. Use a new process to
+   verify skill discovery against the approved feature selections. Do not
+   apply Codex SSH transport or marketplace configuration from this path.
+
+   In Codex, tell the user to restart Codex. Each installed plugin starts its own MCP
    server through its plugin-relative launcher and repairs its own versioned
    binary. Do not add project registrations to compensate for startup failure.
    For Tiber SSH authentication only, the marketplace installer or installed

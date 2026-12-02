@@ -1,12 +1,21 @@
 //! Project configuration parsed by the advisory reader and confirmed setup service.
 
-use std::{collections::BTreeMap, fs, path::Path};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{self, Read},
+    os::unix::fs::OpenOptionsExt,
+    path::Path,
+};
 
 use serde::{Deserialize, Serialize};
 
 pub const CONFIG_FILE: &str = ".development-system.toml";
 pub const SCHEMA_VERSION: u32 = 3;
-const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+pub(crate) const MAX_CONFIG_BYTES: u64 = 256 * 1024;
+// Linux x86_64 open(2) flags, as used by the artifact reader.
+const O_NONBLOCK: i32 = 0x800;
+const O_NOFOLLOW: i32 = 0x20000;
 const PROTECTED_PATHS: &[&str] = &[
     ".development-system.toml",
     ".development-system/",
@@ -320,25 +329,84 @@ impl ProjectCommand {
 
 pub fn config_at(root: &Path) -> ConfigState {
     let path = root.join(CONFIG_FILE);
-    let metadata = match fs::metadata(&path) {
-        Ok(metadata) => metadata,
+    let not_regular = || ConfigState::Invalid("development_system.config_not_regular".to_string());
+    match fs::metadata(&path) {
+        Ok(metadata) if !metadata.is_file() => return not_regular(),
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ConfigState::Absent,
-        Err(error) => {
-            return ConfigState::Invalid(format!(
-                "development_system.config_read_failed source={error}"
-            ));
-        }
+        Err(error) => return read_failed(error),
+    }
+    // O_NONBLOCK on the supported Linux target prevents a FIFO swapped in
+    // after the path check from blocking before the descriptor check.
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return ConfigState::Absent,
+        Err(error) => return read_failed(error),
+    };
+    let metadata = match file.metadata() {
+        Ok(metadata) if metadata.is_file() => metadata,
+        Ok(_) => return not_regular(),
+        Err(error) => return read_failed(error),
     };
     if metadata.len() > MAX_CONFIG_BYTES {
-        return ConfigState::Invalid("development_system.config_too_large".to_string());
+        return config_too_large();
     }
-    match fs::read_to_string(path) {
+    read_config(file)
+}
+
+fn read_failed(error: std::io::Error) -> ConfigState {
+    ConfigState::Invalid(format!(
+        "development_system.config_read_failed source={error}"
+    ))
+}
+
+fn config_too_large() -> ConfigState {
+    ConfigState::Invalid("development_system.config_too_large".to_string())
+}
+
+pub(crate) fn read_setup_snapshot(path: &Path) -> io::Result<String> {
+    // Check the descriptor, not just the path that was inspected before open.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(O_NONBLOCK | O_NOFOLLOW)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    if metadata.len() > MAX_CONFIG_BYTES {
+        return Err(snapshot_too_large());
+    }
+    read_bounded_text(file)
+}
+
+fn snapshot_too_large() -> io::Error {
+    io::Error::new(io::ErrorKind::FileTooLarge, "configuration file too large")
+}
+
+fn read_bounded_text(reader: impl Read) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    reader.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(snapshot_too_large());
+    }
+    String::from_utf8(bytes).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
+fn read_config(reader: impl Read) -> ConfigState {
+    match read_bounded_text(reader) {
         Ok(text) => {
             ProjectConfig::parse(&text).map_or_else(ConfigState::Invalid, ConfigState::Valid)
         }
-        Err(error) => ConfigState::Invalid(format!(
-            "development_system.config_read_failed source={error}"
-        )),
+        Err(error) if error.kind() == io::ErrorKind::FileTooLarge => config_too_large(),
+        Err(error) => read_failed(error),
     }
 }
 
@@ -373,6 +441,17 @@ fn is_protected(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn configuration_read_consumes_at_most_one_byte_over_the_limit() {
+        // Model a file with more bytes than its earlier metadata reported.
+        let mut input = std::io::Cursor::new(vec![b' '; MAX_CONFIG_BYTES as usize + 4096]);
+        assert!(
+            matches!(read_config(&mut input), ConfigState::Invalid(error)
+            if error == "development_system.config_too_large")
+        );
+        assert_eq!(input.position(), MAX_CONFIG_BYTES + 1);
+    }
 
     #[test]
     fn complete_configuration_roundtrip_preserves_identity() {

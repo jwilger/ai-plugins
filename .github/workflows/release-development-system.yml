@@ -84,6 +84,14 @@ jobs:
             for asset in "$ARCHIVE" "$ARCHIVE.sha256" "$TAG-source.tar.gz" "$TAG-source.tar.gz.sha256"; do
               jq -e --arg asset "$asset" '.assets | any(.name == $asset)' <<<"$release_json" >/dev/null || exit 1
             done
+            # Historical native-only releases predate repository immutability.
+            # A Pi-capable release cannot use that compatibility exception.
+            if git cat-file -e HEAD:plugins/development-system/pi/extension.ts; then
+              jq -e '.immutable == true' <<<"$release_json" >/dev/null || {
+                echo "Pi-capable release $TAG is mutable; use a new version after enabling immutable releases." >&2
+                exit 1
+              }
+            fi
             echo "existing=true" >>"$GITHUB_OUTPUT"
             echo "Versioned release $TAG already exists; no rebuild is needed."
           else
@@ -160,6 +168,7 @@ jobs:
             release_json=""
           fi
           if [ -n "$release_json" ] && [ "$(jq -r '.draft' <<<"$release_json")" = false ]; then
+            jq -e '.immutable == true' <<<"$release_json" >/dev/null
             [ "$tag_sha" = "$GREEN_SHA" ] || {
               echo "Published release $TAG does not have its immutable tag at $GREEN_SHA." >&2
               exit 1
@@ -188,4 +197,5 @@ jobs:
           gh release download "$TAG" --dir "$verify_dir" --pattern "$ARCHIVE" --pattern "$ARCHIVE.sha256" --pattern "$TAG-source.tar.gz" --pattern "$TAG-source.tar.gz.sha256"
           (cd "$verify_dir" && sha256sum -c "$ARCHIVE.sha256" && sha256sum -c "$TAG-source.tar.gz.sha256")
           gh release edit "$TAG" --draft=false --latest=false --target "$GREEN_SHA"
+          gh api "repos/$GH_REPO/releases/tags/$TAG" --jq '.immutable' | grep -qx true
           [ "$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object.sha')" = "$GREEN_SHA" ]

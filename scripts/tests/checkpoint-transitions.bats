@@ -83,6 +83,145 @@ local_delivery() {
   accepted
 }
 
+@test "checkpoint status uses an explicit binding and preserves the recorded gate" {
+  initialize
+  printf 'checkpoint decoy\n' >"${target%/*}/other.latest"
+  linked="$BATS_TEST_TMPDIR/linked"
+  git -C "$repo" worktree add -qd "$linked"
+  mkdir -p "$linked/nested"
+  cli="$ROOT/plugins/development-system/bin/development-system"
+  run "$cli" checkpoint-status --project "$linked/nested" --format json
+  [ "$status" -eq 0 ]
+  jq -e --arg root "$linked" '.status == "unbound" and .checkout == $root and .checkpoint_id == null' <<<"$output"
+
+  before=$(sha256sum "$target")
+  digest=${before%% *}
+  target_listing=$(ls -la "${target%/*}")
+  # Same HEAD does not attest to the live source in this linked checkout.
+  printf 'changed in linked checkout\n' >"$linked/source"
+  run "$cli" checkpoint-status --project "$linked/nested" --checkpoint-id task --format json
+  [ "$status" -eq 0 ]
+  jq -e --arg root "$linked" --arg oid "$baseline" --arg digest "$digest" '
+    .status == "recorded" and .checkout == $root and .head_oid == $oid and
+    .checkpoint_id == "task" and .generation == 0 and .record_sha256 == $digest and
+    .next_action == "causal-edit: implement fixture" and .live_reconciliation == "not_performed"
+  ' <<<"$output"
+  [ "$(sha256sum "$target")" = "$before" ]
+  [ "$(ls -la "${target%/*}")" = "$target_listing" ]
+  [ "$(<"$linked/source")" = 'changed in linked checkout' ]
+}
+
+@test "checkpoint status uses the requested checkout despite inherited Git selection" {
+  initialize
+  other="$BATS_TEST_TMPDIR/other"
+  git -C "$repo" worktree add --detach -q "$other" HEAD
+  git -C "$other" commit -q --allow-empty -m alternate
+  git_dir=$(git -C "$other" rev-parse --absolute-git-dir)
+  mkdir "$repo/nested"
+  run env GIT_DIR="$git_dir" GIT_WORK_TREE="$other" GIT_COMMON_DIR="$git_dir" GIT_CEILING_DIRECTORIES="$repo" \
+    "$ROOT/plugins/development-system/bin/development-system" checkpoint-status --project "$repo/nested" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e --arg root "$repo" --arg head "$baseline" '
+    .checkout == $root and .head_oid == $head and .status == "recorded" and .checkpoint_id == "task"
+  ' <<<"$output"
+}
+
+@test "checkpoint status holds for missing, pending, legacy and mismatched evidence" {
+  initialize
+  cli="$ROOT/plugins/development-system/bin/development-system"
+  run "$cli" checkpoint-status --project "$repo" --checkpoint-id ../task
+  [ "$status" -ne 0 ]
+  run "$cli" checkpoint-status --project "$repo" --checkpoint-id --format
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"missing_option_value option=--checkpoint-id"* ]]
+  run "$cli" checkpoint-status --project "$repo" --checkpoint-id missing
+  [ "$status" -eq 0 ]
+  jq -e '.status == "hold" and .reason == "missing_checkpoint" and .next_action == null' <<<"$output"
+
+  printf 'interrupted\n' >"$target.pending-operation"
+  pending_before=$(sha256sum "$target.pending-operation")
+  run "$cli" checkpoint-status --project "$repo" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e '.status == "hold" and .reason == "pending_publication" and .next_action == null' <<<"$output"
+  [ "$(sha256sum "$target.pending-operation")" = "$pending_before" ]
+  rm "$target.pending-operation"
+
+  printf 'checkpoint-v1 %s\n' "$(jq -c '.generation = 1 | .predecessor_sha256 = "unbound"' <<<"$record")" >"$target"
+  run "$cli" checkpoint-status --project "$repo" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e '.status == "hold" and .reason == "invalid_checkpoint"' <<<"$output"
+  printf 'checkpoint-v1 %s\n' "$record" >"$target"
+
+  git -C "$repo" commit -q --allow-empty -m successor
+  run "$cli" checkpoint-status --project "$repo" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e --arg old "$baseline" '.status == "hold" and .reason == "head_mismatch" and .recorded_head_oid == $old and .next_action == "causal-edit: implement fixture"' <<<"$output"
+
+  printf 'checkpoint-v1 %s\n' "$(jq -c '.next_action = "causal-edit: INVALID_BYTE"' <<<"$record")" | LC_ALL=C sed $'s/INVALID_BYTE/\377/' >"$target"
+  run "$cli" checkpoint-status --project "$repo" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e '.status == "hold" and .reason == "invalid_checkpoint" and .next_action == null' <<<"$output"
+
+  printf 'checkpoint-v1 %s\n' "$(jq -c '.next_action = "free-form legacy note"' <<<"$record")" >"$target"
+  run "$cli" checkpoint-status --project "$repo" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e '.status == "hold" and .reason == "invalid_checkpoint" and .next_action == null' <<<"$output"
+  rm "$target"
+  ln -s "$evidence" "$target"
+  run "$cli" checkpoint-status --project "$repo" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e '.status == "hold" and .reason == "invalid_checkpoint"' <<<"$output"
+  rm "$target"
+  mkfifo "$target"
+  run timeout 5 "$cli" checkpoint-status --project "$repo" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e '.status == "hold" and .reason == "invalid_checkpoint"' <<<"$output"
+}
+
+@test "checkpoint status holds oversized evidence without changing it" {
+  initialize
+  cli="$ROOT/plugins/development-system/bin/development-system"
+  jq -cr '.next_action = ("causal-edit: " + ("x" * 1048576)) | "checkpoint-v1 " + tojson' <<<"$record" >"$target"
+  before=$(sha256sum "$target")
+  run "$cli" checkpoint-status --project "$repo" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e '.status == "hold" and .reason == "invalid_checkpoint" and .next_action == null' <<<"$output"
+  [ "$(sha256sum "$target")" = "$before" ]
+}
+
+@test "checkpoint status holds when HEAD moves while the record is parsed" {
+  initialize
+  successor=$(git -C "$repo" commit-tree 'HEAD^{tree}' -p HEAD -m successor)
+  export STATUS_REPO="$repo" STATUS_TARGET="$successor" STATUS_GIT="$(command -v git)" STATUS_JQ="$(command -v jq)"
+  mkdir "$records/bin"
+  printf '%s\n' '#!/bin/sh' '"$STATUS_GIT" -C "$STATUS_REPO" update-ref HEAD "$STATUS_TARGET" || exit' 'exec "$STATUS_JQ" "$@"' >"$records/bin/jq"
+  chmod +x "$records/bin/jq"
+  PATH="$records/bin:$PATH" run "$ROOT/plugins/development-system/bin/development-system" checkpoint-status --project "$repo" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e --arg head "$successor" '.status == "hold" and .reason == "head_changed" and .head_oid == $head and .next_action == null' <<<"$output"
+}
+
+@test "checkpoint status holds when a same-HEAD successor replaces the record" {
+  initialize
+  export STATUS_RECORD="$target" STATUS_MARKER="$records/seen-head" STATUS_GIT="$(command -v git)"
+  printf 'checkpoint-v1 %s\n' "$(jq -c --arg digest "$(sha256sum "$target" | cut -d ' ' -f 1)" '.generation = 1 | .predecessor_sha256 = $digest | .next_action = "causal-edit: successor"' <<<"$record")" >"$STATUS_RECORD.replacement"
+  mkdir "$records/bin"
+  printf '%s\n' '#!/bin/sh' 'if [ "$*" = "rev-parse --verify --quiet HEAD" ]; then' '  if [ -e "$STATUS_MARKER" ]; then' '    mv "$STATUS_RECORD.replacement" "$STATUS_RECORD" || exit' '  else' '    touch "$STATUS_MARKER"' '  fi' 'fi' 'exec "$STATUS_GIT" "$@"' >"$records/bin/git"
+  chmod +x "$records/bin/git"
+  PATH="$records/bin:$PATH" run "$ROOT/plugins/development-system/bin/development-system" checkpoint-status --project "$repo" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e '.status == "hold" and .reason == "checkpoint_changed" and .next_action == null' <<<"$output"
+}
+
+@test "checkpoint status identifies a new Git checkout without a HEAD" {
+  unborn="$BATS_TEST_TMPDIR/unborn"
+  git init -q "$unborn"
+  run "$ROOT/plugins/development-system/bin/development-system" checkpoint-status --project "$unborn"
+  [ "$status" -eq 0 ]
+  jq -e --arg root "$unborn" '.status == "unbound" and .checkout == $root and .head_oid == null' <<<"$output"
+  [ ! -e "$unborn/.git/development-system" ]
+}
+
 @test "typed initialization derives clean identity and edit pass requires the next causal action" {
   initialize
   [ "$(jq -r '.baseline_oid' <<<"$record")" = "$baseline" ]
@@ -1806,6 +1945,25 @@ compatibility_forged_review() {
 legacy_publication_receipt() {
   record=$(jq '.gates.terminal_review_receipt = .gates.increment_review_receipt | del(.gates.increment_review_receipt)' <<<"$record")
   { printf 'checkpoint-v1 '; jq -c . <<<"$record"; } >"$target"
+}
+
+@test "checkpoint status holds for pre-split trunk publication review" {
+  remote_initialize_mode=direct-to-trunk remote_commit_mode=direct-to-trunk remote_committed
+  cli="$ROOT/plugins/development-system/bin/development-system"
+  reviewed=$(jq -c '.next_action = "terminal-review"' <<<"$record")
+  printf 'checkpoint-v1 %s\n' "$reviewed" >"$target"
+  run "$cli" checkpoint-status --project "$repo" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e '.status == "hold" and .reason == "legacy_review" and .next_action == "terminal-review"' <<<"$output"
+  printf 'checkpoint-v1 %s\n' "$(jq -c . <<<"$record")" >"$target"
+  invoke increment-review-pass "$(evidence_fields)"
+  accepted
+  legacy_publication_receipt
+  before=$(sha256sum "$target")
+  run "$cli" checkpoint-status --project "$repo" --checkpoint-id task
+  [ "$status" -eq 0 ]
+  jq -e '.status == "hold" and .reason == "legacy_review" and .next_action == "push"' <<<"$output"
+  [ "$(sha256sum "$target")" = "$before" ]
 }
 
 @test "legacy ready to push review reconciles unchanged source without final credit" {

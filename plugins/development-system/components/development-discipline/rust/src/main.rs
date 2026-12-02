@@ -12131,27 +12131,99 @@ fn main() {
     if let Some(code) = review_replay::dispatch(&arguments) {
         std::process::exit(code);
     }
-    let service_surface = match ServiceSurface::from_dispatch_arguments(arguments.into_iter()) {
-        Ok(surface) => surface,
+    let mode = match LaunchMode::parse(&arguments) {
+        Ok(mode) => mode,
         Err(error) => {
             eprintln!("development-discipline.mcp.error {error}");
             std::process::exit(2);
         }
     };
-    if let Err(error) =
-        run_stdio_with_surface(io::stdin().lock(), io::stdout().lock(), service_surface)
-    {
+    let result = match mode {
+        LaunchMode::ProjectFeatures => env::current_dir()
+            .and_then(|cwd| writeln!(io::stdout().lock(), "{}", project_features(&cwd))),
+        LaunchMode::Mcp(surface, harness) => {
+            run_stdio_with_surface(io::stdin().lock(), io::stdout().lock(), surface, harness)
+        }
+    };
+    if let Err(error) = result {
         eprintln!("development-discipline.mcp.error {error}");
         std::process::exit(1);
     }
+}
+
+fn project_feature_root(cwd: &Path) -> Option<PathBuf> {
+    use std::os::{fd::OwnedFd, unix::net::UnixStream};
+    use std::time::{Duration, Instant};
+
+    let (reader, writer) = UnixStream::pair().ok()?;
+    reader.set_nonblocking(true).ok()?;
+    let deadline = Instant::now() + Duration::from_secs(1);
+    let mut child = git_command(cwd)
+        .args(["rev-parse", "--show-cdup"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(OwnedFd::from(writer)))
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return None,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(5)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+
+    // Git emits only `../` components, independently of path encoding. A
+    // nonblocking read also handles a descendant keeping stdout open.
+    const MAX_OUTPUT: u64 = 16 * 1024;
+    let mut output = String::new();
+    reader
+        .take(MAX_OUTPUT + 1)
+        .read_to_string(&mut output)
+        .ok()?;
+    if output.len() as u64 > MAX_OUTPUT {
+        return None;
+    }
+    let relative = output.strip_suffix('\n')?;
+    relative
+        .as_bytes()
+        .chunks(3)
+        .all(|part| part == b"../")
+        .then(|| cwd.join(relative))
+}
+
+fn project_features(cwd: &Path) -> Value {
+    let root = project_feature_root(cwd);
+    let (configuration, features) = match semantic::config_at(root.as_deref().unwrap_or(cwd)) {
+        semantic::ConfigState::Absent => ("absent", None),
+        semantic::ConfigState::Invalid(_) => ("invalid", None),
+        semantic::ConfigState::Valid(config) => ("configured", config.features),
+    };
+    json!({
+        "configuration": configuration,
+        "features": features.unwrap_or(semantic::FeaturePolicy {
+            tiber: false,
+            agentic_systems: false,
+            eval_case_reporting: false,
+        })
+    })
 }
 
 fn run_stdio_with_surface(
     mut input: impl BufRead,
     mut output: impl Write,
     service_surface: ServiceSurface,
+    harness: SetupHarness,
 ) -> io::Result<()> {
-    let mut coordinator = ReviewCoordinator::with_service_surface(service_surface);
+    let mut coordinator = ReviewCoordinator {
+        setup_harness: harness,
+        ..ReviewCoordinator::with_service_surface(service_surface)
+    };
     let mut repository_root = None;
     while let Some(line) = read_request_line(&mut input)? {
         let line = match line {
@@ -12185,7 +12257,11 @@ fn run_stdio_with_surface(
             continue;
         }
         let id = request.get("id").cloned().unwrap_or(Value::Null);
-        let response = match codex_sandbox_cwd(&request) {
+        let sandbox_cwd = match harness {
+            SetupHarness::Codex => codex_sandbox_cwd(&request),
+            SetupHarness::Pi => Ok(None),
+        };
+        let response = match sandbox_cwd {
             Ok(root) => {
                 if root.is_some() {
                     repository_root = root;
@@ -12268,9 +12344,48 @@ struct ReviewCoordinator {
     session_lru: VecDeque<String>,
     now_epoch_seconds: Box<dyn Fn() -> u64 + Send + Sync>,
     service_surface: ServiceSurface,
+    setup_harness: SetupHarness,
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SetupHarness {
+    Codex,
+    Pi,
+}
+
+#[derive(Debug, Eq, PartialEq)]
+enum LaunchMode {
+    Mcp(ServiceSurface, SetupHarness),
+    ProjectFeatures,
+}
+
+impl LaunchMode {
+    fn parse(arguments: &[String]) -> Result<Self, String> {
+        let mut arguments = arguments.iter().map(String::as_str);
+        match arguments.next() {
+            None => ServiceSurface::from_environment()
+                .map(|surface| Self::Mcp(surface, SetupHarness::Codex)),
+            Some("--project-features") if arguments.next().is_none() => Ok(Self::ProjectFeatures),
+            Some("--service") => {
+                let name = arguments
+                    .next()
+                    .ok_or_else(|| "development_system.dispatcher_service_required".to_string())?;
+                match (arguments.next(), arguments.next(), arguments.next()) {
+                    (None, None, None) => ServiceSurface::from_name(name)
+                        .map(|surface| Self::Mcp(surface, SetupHarness::Codex))
+                        .ok_or_else(|| ServiceSurface::unknown_service_error(name)),
+                    (Some("--harness"), Some("pi"), None) if name == "plugin-advisory" => {
+                        Ok(Self::Mcp(ServiceSurface::PluginAdvisory, SetupHarness::Pi))
+                    }
+                    _ => Err("development_system.dispatcher_argument_invalid".to_string()),
+                }
+            }
+            _ => Err("development_system.dispatcher_argument_invalid".to_string()),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ServiceSurface {
     Full,
     PluginAdvisory,
@@ -12320,24 +12435,6 @@ impl ServiceSurface {
             Self::Full => ReviewPersistence::WorkflowAuthority,
             Self::PluginAdvisory | Self::WorkspaceReader => ReviewPersistence::PluginAdvisoryLocal,
         }
-    }
-
-    fn from_dispatch_arguments(
-        mut arguments: impl Iterator<Item = String>,
-    ) -> Result<Self, String> {
-        let Some(flag) = arguments.next() else {
-            return Self::from_environment();
-        };
-        if flag != "--service" {
-            return Err("development_system.dispatcher_argument_invalid".to_string());
-        }
-        let name = arguments
-            .next()
-            .ok_or_else(|| "development_system.dispatcher_service_required".to_string())?;
-        if arguments.next().is_some() {
-            return Err("development_system.dispatcher_argument_invalid".to_string());
-        }
-        Self::from_name(&name).ok_or_else(|| Self::unknown_service_error(&name))
     }
 
     fn from_name(name: &str) -> Option<Self> {
@@ -12417,6 +12514,7 @@ impl Default for ReviewCoordinator {
             session_lru: VecDeque::new(),
             now_epoch_seconds: Box::new(current_epoch_seconds),
             service_surface: ServiceSurface::current(),
+            setup_harness: SetupHarness::Codex,
         }
     }
 }
@@ -12633,11 +12731,16 @@ impl ReviewCoordinator {
             return Ok(error_response(id, -32600, "mcp_method_missing=true"));
         };
         if method == "initialize" {
-            return Ok(initialize_response(request, id, self.service_surface));
+            return Ok(initialize_response(
+                request,
+                id,
+                self.service_surface,
+                self.setup_harness,
+            ));
         }
 
         let result = match method {
-            "tools/list" => json!({ "tools": tools_for(self.service_surface) }),
+            "tools/list" => json!({ "tools": tools_for(self.service_surface, self.setup_harness) }),
             "tools/call" => {
                 let Some(name) = request.pointer("/params/name").and_then(Value::as_str) else {
                     return Ok(error_response(id, -32602, "mcp_tool_name_missing=true"));
@@ -12663,7 +12766,7 @@ impl ReviewCoordinator {
                         | "workspace-reader.search"
                         | "workspace-reader.repository"
                 ) {
-                    return match call_semantic_tool(name, &arguments) {
+                    return match call_semantic_tool(name, &arguments, self.setup_harness) {
                         Ok(result) => Ok(json!({ "jsonrpc": "2.0", "id": id, "result": result })),
                         Err(error) => Ok(error_response(id, tool_error_code(&error), &error)),
                     };
@@ -13904,7 +14007,12 @@ fn tool_error_code(message: &str) -> i64 {
     }
 }
 
-fn initialize_response(request: &Value, id: Value, service_surface: ServiceSurface) -> Value {
+fn initialize_response(
+    request: &Value,
+    id: Value,
+    service_surface: ServiceSurface,
+    harness: SetupHarness,
+) -> Value {
     let Some(requested) = request
         .pointer("/params/protocolVersion")
         .and_then(Value::as_str)
@@ -13926,23 +14034,28 @@ fn initialize_response(request: &Value, id: Value, service_surface: ServiceSurfa
         });
     }
 
+    let (capabilities, instructions) = match harness {
+        SetupHarness::Codex => (
+            json!({ "tools": {}, "experimental": { "codex/sandbox-state-meta": {} } }),
+            service_surface.instructions(),
+        ),
+        SetupHarness::Pi => (
+            json!({ "tools": {} }),
+            "Advisory setup/review; no external authority.",
+        ),
+    };
     json!({
         "jsonrpc": "2.0",
         "id": id,
         "result": {
             "protocolVersion": requested,
-            "capabilities": {
-                "tools": {},
-                "experimental": {
-                    "codex/sandbox-state-meta": {}
-                }
-            },
+            "capabilities": capabilities,
             "serverInfo": {
                 "name": "development-discipline",
                 "version": env!("CARGO_PKG_VERSION"),
                 "sourceFingerprint": BUILD_SOURCE_FINGERPRINT
             },
-            "instructions": service_surface.instructions()
+            "instructions": instructions
         }
     })
 }
@@ -14312,7 +14425,7 @@ fn tools() -> Value {
     Value::Array(advertised)
 }
 
-fn tools_for(surface: ServiceSurface) -> Value {
+fn tools_for(surface: ServiceSurface, harness: SetupHarness) -> Value {
     let all = tools();
     let Value::Array(tools) = all else {
         return Value::Array(Vec::new());
@@ -14326,6 +14439,9 @@ fn tools_for(surface: ServiceSurface) -> Value {
                     .is_some_and(|name| surface.allows(name))
             })
             .map(|mut tool| {
+                if harness == SetupHarness::Pi && tool["name"] == "setup.apply" {
+                    tool["description"] = json!("Apply the exact setup.preview configuration after explicit confirmation and install the approved project Lefthook pre-commit and pre-push jobs. It never stages, commits, or changes MCP settings.");
+                }
                 let is_advisory_coordination = matches!(surface, ServiceSurface::PluginAdvisory)
                     && tool
                         .get("name")
@@ -14577,7 +14693,11 @@ fn codex_sandbox_setup() -> String {
 }
 
 /// Read-only repository and confirmed setup adapters for the advisory coordinator.
-fn call_semantic_tool(name: &str, arguments: &Value) -> Result<Value, String> {
+fn call_semantic_tool(
+    name: &str,
+    arguments: &Value,
+    harness: SetupHarness,
+) -> Result<Value, String> {
     let project_root = workflow_project_root(arguments)?;
     match name {
         "workspace-reader.read" => Ok(semantic_result(reader_read(&project_root, arguments)?)),
@@ -14612,17 +14732,22 @@ fn call_semantic_tool(name: &str, arguments: &Value) -> Result<Value, String> {
         "setup.preview" => Ok(semantic_result(semantic_setup_preview(
             &project_root,
             arguments,
+            harness,
         )?)),
-        "setup.apply" => apply_setup(&project_root, arguments).map(semantic_result),
+        "setup.apply" => apply_setup(&project_root, arguments, harness).map(semantic_result),
         _ => Err(format!("unsupported tool: {name}")),
     }
 }
 
-fn apply_setup(project_root: &Path, arguments: &Value) -> Result<Value, String> {
+fn apply_setup(
+    project_root: &Path,
+    arguments: &Value,
+    harness: SetupHarness,
+) -> Result<Value, String> {
     if arguments.get("confirmed") != Some(&Value::Bool(true)) {
         return Err("development_system.setup_confirmation_required".to_string());
     }
-    let preview = semantic_setup_preview(project_root, arguments)?;
+    let preview = semantic_setup_preview(project_root, arguments, harness)?;
     let expected = arguments
         .get("preview_identity")
         .and_then(Value::as_str)
@@ -14643,13 +14768,32 @@ fn apply_setup(project_root: &Path, arguments: &Value) -> Result<Value, String> 
     }
     let config = semantic::ProjectConfig::parse(configuration)?;
     let path = project_root.join(semantic::CONFIG_FILE);
-    let configuration_changed = fs::read_to_string(&path).ok().as_deref() != Some(configuration);
-    if configuration_changed {
-        fs::write(&path, configuration)
-            .map_err(|error| format!("development_system.setup_write_failed source={error}"))?;
-    }
-    let lefthook = write_project_lefthook_configuration(project_root, &config, arguments)?;
-    let harness_configuration = migrate_legacy_project_mcp_configuration(project_root)?;
+    let configuration_changed = match harness {
+        SetupHarness::Codex => fs::read_to_string(&path).ok().as_deref() != Some(configuration),
+        SetupHarness::Pi => preview["existing_configuration"].as_str() != Some(configuration),
+    };
+    let (lefthook, harness_configuration) = match harness {
+        SetupHarness::Codex => {
+            if configuration_changed {
+                fs::write(&path, configuration).map_err(|error| {
+                    format!("development_system.setup_write_failed source={error}")
+                })?;
+            }
+            let lefthook = write_project_lefthook_configuration(project_root, &config, arguments)?;
+            (
+                lefthook,
+                migrate_legacy_project_mcp_configuration(project_root)?,
+            )
+        }
+        SetupHarness::Pi => (
+            apply_pi_setup(
+                project_root,
+                &preview,
+                configuration_changed.then_some(configuration),
+            )?,
+            json!({ "harness": "pi", "mcp_settings_changed": false }),
+        ),
+    };
     Ok(json!({
         "applied": true, "configuration_changed": configuration_changed,
         "configuration_path": semantic::CONFIG_FILE, "configuration_digest": config.digest(),
@@ -14733,12 +14877,11 @@ fn write_project_lefthook_configuration(
     let (configuration, pre_commit_ids, pre_push_ids) =
         project_lefthook_configuration(config, arguments, &[])?;
     let path = project_root.join("lefthook.yml");
-    let existing = fs::read_to_string(&path).ok();
-    if existing
-        .as_deref()
-        .is_some_and(|existing| existing != configuration)
-        && arguments.get("replace_lefthook") != Some(&Value::Bool(true))
-    {
+    let would_replace = match fs::read_to_string(&path) {
+        Ok(existing) => existing != configuration,
+        Err(error) => error.kind() != io::ErrorKind::NotFound,
+    };
+    if would_replace && arguments.get("replace_lefthook") != Some(&Value::Bool(true)) {
         return Err(
             "development_system.setup_lefthook_conflict replace_lefthook_required=true".to_string(),
         );
@@ -14747,27 +14890,193 @@ fn write_project_lefthook_configuration(
         format!("development_system.setup_lefthook_write_failed source={error}")
     })?;
 
-    let mut command = if project_root.join("flake.nix").is_file() {
-        let mut command = ProcessCommand::new("nix");
-        command.args(["develop", "-c", "lefthook"]);
-        command
-    } else {
-        ProcessCommand::new("lefthook")
-    };
-    let output = command
-        .args(["install", "pre-commit", "pre-push"])
-        .current_dir(project_root)
-        .output()
-        .map_err(|error| format!("development_system.setup_lefthook_unavailable source={error}"))?;
-    if !output.status.success() {
-        return Err("development_system.setup_lefthook_install_failed".to_string());
-    }
+    install_project_lefthook(project_root, SetupHarness::Codex)?;
     Ok(json!({
         "path": "lefthook.yml",
         "pre_commit_command_ids": pre_commit_ids,
         "pre_push_command_ids": pre_push_ids,
         "installed": true
     }))
+}
+
+fn install_project_lefthook(project_root: &Path, harness: SetupHarness) -> Result<(), String> {
+    let pinned_config = if harness == SetupHarness::Pi {
+        Some(
+            project_root
+                .canonicalize()
+                .map_err(|error| {
+                    format!("development_system.setup_discovery_failed source={error}")
+                })?
+                .join("lefthook.yml"),
+        )
+    } else {
+        None
+    };
+    let mut command = if project_root.join("flake.nix").is_file() {
+        let mut command = ProcessCommand::new("nix");
+        command.args(["develop", "-c"]);
+        if let Some(path) = &pinned_config {
+            // Pin after the devshell has set up its environment.
+            let mut assignment = std::ffi::OsString::from("LEFTHOOK_CONFIG=");
+            assignment.push(path);
+            command.arg("env").arg(assignment);
+        }
+        command.arg("lefthook");
+        command
+    } else {
+        ProcessCommand::new("lefthook")
+    };
+    if let Some(path) = pinned_config {
+        command.env("LEFTHOOK_CONFIG", path);
+        reject_pi_lefthook_overrides(project_root)?;
+    }
+    let output = command
+        .args(["install", "pre-commit", "pre-push"])
+        .current_dir(project_root)
+        .output()
+        .map_err(|error| format!("development_system.setup_lefthook_unavailable source={error}"))?;
+    if !output.status.success() {
+        return Err(match harness {
+            SetupHarness::Codex => "development_system.setup_lefthook_install_failed",
+            SetupHarness::Pi => {
+                "development_system.setup_lefthook_install_failed git_hooks_may_have_changed=true"
+            }
+        }
+        .to_string());
+    }
+    Ok(())
+}
+
+fn pi_setup_staging_directory(project_root: &Path) -> io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+
+    static NEXT_STAGE: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..32 {
+        let id = NEXT_STAGE.fetch_add(1, Ordering::Relaxed);
+        let staging = project_root.join(format!(
+            ".development-system-setup-{}-{id}",
+            std::process::id()
+        ));
+        match fs::DirBuilder::new().mode(0o700).create(&staging) {
+            Ok(()) => return Ok(staging),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "setup staging names exhausted",
+    ))
+}
+
+fn stage_pi_setup_file(staged: &Path, destination: &Path, content: &str) -> io::Result<bool> {
+    let existing = match fs::symlink_metadata(destination) {
+        Ok(metadata) if metadata.is_file() => Some(metadata),
+        Ok(_) => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "not a regular file",
+            ))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    fs::write(staged, content)?;
+    if let Some(metadata) = &existing {
+        fs::set_permissions(staged, metadata.permissions())?;
+    }
+    Ok(existing.is_some())
+}
+
+fn apply_pi_setup(
+    project_root: &Path,
+    preview: &Value,
+    configuration: Option<&str>,
+) -> Result<Value, String> {
+    let hooks = preview["lefthook_configuration"]
+        .as_str()
+        .ok_or_else(|| "development_system.setup_proposal_required".to_string())?;
+    let stage_failed = |error| format!("development_system.setup_stage_failed source={error}");
+    let staging = pi_setup_staging_directory(project_root).map_err(stage_failed)?;
+    let config_path = project_root.join(semantic::CONFIG_FILE);
+    let hooks_path = project_root.join("lefthook.yml");
+    let staged_config = staging.join(semantic::CONFIG_FILE);
+    let staged_hooks = staging.join("lefthook.yml");
+    let backup_hooks = staging.join("lefthook.previous.yml");
+    let mut retain_backup = false;
+    let result = (|| {
+        if let Some(configuration) = configuration {
+            stage_pi_setup_file(&staged_config, &config_path, configuration)
+                .map_err(stage_failed)?;
+        }
+        let had_hooks =
+            stage_pi_setup_file(&staged_hooks, &hooks_path, hooks).map_err(stage_failed)?;
+        if had_hooks {
+            // Retain the original inode (including its exact bytes and mode).
+            // The installer sees only the replacement at the public path.
+            fs::hard_link(&hooks_path, &backup_hooks).map_err(stage_failed)?;
+        }
+        reject_pi_lefthook_overrides(project_root)?;
+        fs::rename(&staged_hooks, &hooks_path).map_err(stage_failed)?;
+        let installed = install_project_lefthook(project_root, SetupHarness::Pi).and_then(|()| {
+            reject_pi_lefthook_overrides(project_root)
+                .map_err(|error| format!("{error} git_hooks_may_have_changed=true"))?;
+            if configuration.is_some() {
+                fs::rename(&staged_config, &config_path).map_err(|error| {
+                    format!("development_system.setup_write_failed git_hooks_may_have_changed=true source={error}")
+                })?;
+            }
+            Ok(())
+        });
+        if let Err(error) = installed {
+            // Only the project files are in this transaction, not Git's hook
+            // directory (the installer may already have changed it).
+            let rollback = if had_hooks {
+                fs::rename(&backup_hooks, &hooks_path)
+            } else {
+                match fs::remove_file(&hooks_path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+                    result => result,
+                }
+            };
+            if let Err(rollback_error) = rollback {
+                retain_backup = had_hooks;
+                let recovery = if retain_backup {
+                    format!(" backup={}", backup_hooks.display())
+                } else {
+                    String::new()
+                };
+                return Err(format!("{error}; development_system.setup_rollback_failed path=lefthook.yml source={rollback_error}{recovery}"));
+            }
+            return Err(error);
+        }
+        Ok(json!({
+            "path": "lefthook.yml",
+            "pre_commit_command_ids": preview["pre_commit_command_ids"],
+            "pre_push_command_ids": preview["pre_push_command_ids"],
+            "installed": true
+        }))
+    })();
+
+    if retain_backup {
+        return result;
+    }
+    match fs::remove_dir_all(&staging) {
+        Ok(()) => result,
+        Err(error) => {
+            let warning = format!(
+                "development_system.setup_stage_cleanup_failed path={} source={error}",
+                staging.display()
+            );
+            match result {
+                Ok(mut lefthook) => {
+                    lefthook["cleanup_warning"] = json!(warning);
+                    Ok(lefthook)
+                }
+                Err(error) => Err(format!("{error}; {warning}")),
+            }
+        }
+    }
 }
 
 fn project_lefthook_configuration(
@@ -14993,24 +15302,31 @@ fn semantic_result(structured: Value) -> Value {
     })
 }
 
-fn validate_setup_write_paths(project_root: &Path) -> Result<(), String> {
-    for relative in [
-        semantic::CONFIG_FILE,
-        "lefthook.yml",
-        ".codex",
-        ".codex/config.toml",
-    ] {
+fn validate_setup_write_paths(project_root: &Path, harness: SetupHarness) -> Result<(), String> {
+    let codex_paths: &[_] = match harness {
+        SetupHarness::Codex => &[".codex", ".codex/config.toml"],
+        SetupHarness::Pi => &[],
+    };
+    for relative in [semantic::CONFIG_FILE, "lefthook.yml"]
+        .into_iter()
+        .chain(codex_paths.iter().copied())
+    {
         match fs::symlink_metadata(project_root.join(relative)) {
             Ok(metadata) if metadata.file_type().is_symlink() => {
                 return Err(format!(
                     "development_system.setup_symlink_not_supported path={relative}"
                 ));
             }
+            Ok(metadata) if harness == SetupHarness::Pi && !metadata.is_file() => {
+                return Err(format!(
+                    "development_system.setup_regular_file_required path={relative}"
+                ));
+            }
             Ok(_) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(format!(
-                "development_system.setup_path_inspection_failed path={relative} source={error}"
+                    "development_system.setup_path_inspection_failed path={relative} source={error}"
             ))
             }
         }
@@ -15018,13 +15334,74 @@ fn validate_setup_write_paths(project_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn semantic_setup_preview(project_root: &Path, arguments: &Value) -> Result<Value, String> {
+// Also exclude a symlink at .codex itself, without excluding other files in
+// a real .codex directory. The glob avoids a literal directory-prefix match.
+const PI_SETUP_EXCLUSIONS: &[&str] = &[
+    ":(top,exclude,glob)[.]codex",
+    ":(top,exclude,glob).codex/config.toml",
+];
+
+// Match Lefthook's main and local config search at the Git root.
+fn reject_pi_lefthook_overrides(project_root: &Path) -> Result<(), String> {
+    if env::var_os("LEFTHOOK_CONFIG").is_some_and(|value| !value.is_empty()) {
+        return Err(
+            "development_system.setup_lefthook_config_override_unsupported env=LEFTHOOK_CONFIG"
+                .to_string(),
+        );
+    }
+    for (suffix, kind) in [("-local", "local"), ("", "main")] {
+        for prefix in ["", ".", ".config/"] {
+            for extension in ["yml", "yaml", "json", "jsonc", "toml"] {
+                let candidate = format!("{prefix}lefthook{suffix}.{extension}");
+                if candidate == "lefthook.yml" {
+                    continue; // This main config is already part of the approval.
+                }
+                // Follow intermediate directories just as Lefthook does, but do
+                // not open the candidate or treat a dangling leaf link as absent.
+                match fs::symlink_metadata(project_root.join(&candidate)) {
+                    Ok(_) => {
+                        return Err(format!(
+                            "development_system.setup_lefthook_{kind}_config_unsupported path={candidate}"
+                        ));
+                    }
+                    Err(error)
+                        if matches!(
+                            error.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) => {}
+                    Err(error) => {
+                        return Err(format!(
+                            "development_system.setup_path_inspection_failed path={candidate} source={error}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn semantic_setup_preview(
+    project_root: &Path,
+    arguments: &Value,
+    harness: SetupHarness,
+) -> Result<Value, String> {
     if !project_root.join(".git").exists() {
         return Err("development_system.setup_git_repository_required".to_string());
     }
-    require_primary_setup_checkout(project_root)?;
-    validate_setup_write_paths(project_root)?;
-    let existing = match fs::read_to_string(project_root.join(semantic::CONFIG_FILE)) {
+    require_primary_setup_checkout(project_root, harness)?;
+    if harness == SetupHarness::Pi {
+        reject_pi_lefthook_overrides(project_root)?;
+    }
+    validate_setup_write_paths(project_root, harness)?;
+    let read = |relative: &str| {
+        let path = project_root.join(relative);
+        match harness {
+            SetupHarness::Codex => fs::read_to_string(path),
+            SetupHarness::Pi => semantic::read_setup_snapshot(&path),
+        }
+    };
+    let existing = match read(semantic::CONFIG_FILE) {
         Ok(text) => Some(text),
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => {
@@ -15033,19 +15410,30 @@ fn semantic_setup_preview(project_root: &Path, arguments: &Value) -> Result<Valu
             ))
         }
     };
-    let state = match semantic::config_at(project_root) {
-        semantic::ConfigState::Absent => "absent",
-        semantic::ConfigState::Valid(_) => "current",
-        semantic::ConfigState::Invalid(_) => "invalid",
+    let state = match harness {
+        SetupHarness::Codex => match semantic::config_at(project_root) {
+            semantic::ConfigState::Absent => "absent",
+            semantic::ConfigState::Valid(_) => "current",
+            semantic::ConfigState::Invalid(_) => "invalid",
+        },
+        SetupHarness::Pi => match existing.as_deref() {
+            None => "absent",
+            Some(text) if semantic::ProjectConfig::parse(text).is_ok() => "current",
+            Some(_) => "invalid",
+        },
     };
-    let output = ProcessCommand::new("git")
-        .args([
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ])
+    let mut inventory = ProcessCommand::new("git");
+    inventory.args([
+        "ls-files",
+        "--cached",
+        "--others",
+        "--exclude-standard",
+        "-z",
+    ]);
+    if harness == SetupHarness::Pi {
+        inventory.arg("--").args(PI_SETUP_EXCLUSIONS);
+    }
+    let output = inventory
         .current_dir(project_root)
         .output()
         .map_err(|error| format!("development_system.setup_discovery_failed source={error}"))?;
@@ -15062,7 +15450,8 @@ fn semantic_setup_preview(project_root: &Path, arguments: &Value) -> Result<Valu
         "../../../../schemas/project-config.schema.json"
     ))
     .map_err(|error| format!("development_system.setup_schema_invalid source={error}"))?;
-    let legacy_mcp_block_removal = legacy_project_mcp_configuration(project_root)?.is_some();
+    let legacy_mcp_block_removal =
+        harness == SetupHarness::Codex && legacy_project_mcp_configuration(project_root)?.is_some();
     let mut preview = json!({
         "project_root": project_root, "configuration_state": state,
         "existing_configuration": existing, "configuration_schema": schema,
@@ -15081,6 +15470,12 @@ fn semantic_setup_preview(project_root: &Path, arguments: &Value) -> Result<Valu
     else {
         return Ok(preview);
     };
+    if harness == SetupHarness::Pi && configuration.len() as u64 > semantic::MAX_CONFIG_BYTES {
+        return Err(format!(
+            "development_system.setup_proposed_configuration_too_large max_bytes={}",
+            semantic::MAX_CONFIG_BYTES
+        ));
+    }
     let config = semantic::ProjectConfig::parse(configuration)?;
     if config.final_review.is_some() {
         parse_project_final_review(
@@ -15093,19 +15488,39 @@ fn semantic_setup_preview(project_root: &Path, arguments: &Value) -> Result<Valu
         return Err("development_system.setup_command_selection_required".to_string());
     }
     let (hooks, pre_commit, pre_push) = project_lefthook_configuration(&config, arguments, &[])?;
+    if harness == SetupHarness::Pi && hooks.len() as u64 > semantic::MAX_CONFIG_BYTES {
+        return Err(format!(
+            "development_system.setup_lefthook_configuration_too_large max_bytes={}",
+            semantic::MAX_CONFIG_BYTES
+        ));
+    }
     if pre_commit.is_empty() || pre_push.is_empty() {
         return Err("development_system.setup_hook_command_selection_required".to_string());
     }
-    let hooks_before = fs::read_to_string(project_root.join("lefthook.yml")).ok();
-    let hooks_state = match hooks_before.as_deref() {
-        None => "absent",
-        Some(text) if text == hooks => "current",
-        Some(_) => "conflict",
+    let hooks_before = read("lefthook.yml");
+    let hooks_state = match &hooks_before {
+        Ok(text) if text == &hooks => "current",
+        Err(error) if error.kind() == io::ErrorKind::NotFound => "absent",
+        Err(error) if harness == SetupHarness::Pi => {
+            return Err(format!(
+                "development_system.setup_lefthook_read_failed path=lefthook.yml source={error}"
+            ));
+        }
+        Ok(_) | Err(_) => "conflict",
     };
     // Bind approval to the full proposal, selected hooks, repository identity,
     // current configuration, discovery inventory and current working-tree diff.
-    let repository_state = ProcessCommand::new("git")
-        .args(["diff", "HEAD", "--no-ext-diff", "--no-textconv"])
+    let mut diff = ProcessCommand::new("git");
+    diff.args(["diff", "HEAD", "--no-ext-diff", "--no-textconv"]);
+    if harness == SetupHarness::Pi {
+        // Bind these files through the bounded snapshots below, not Git's
+        // separate working-tree reads of the same paths.
+        diff.arg("--").args(PI_SETUP_EXCLUSIONS).args([
+            ":(top,exclude,literal).development-system.toml",
+            ":(top,exclude,literal)lefthook.yml",
+        ]);
+    }
+    let repository_state = diff
         .current_dir(project_root)
         .output()
         .map_err(|error| format!("development_system.setup_discovery_failed source={error}"))?;
@@ -15114,16 +15529,43 @@ fn semantic_setup_preview(project_root: &Path, arguments: &Value) -> Result<Valu
         .current_dir(project_root)
         .output()
         .map_err(|error| format!("development_system.setup_discovery_failed source={error}"))?;
-    let file_fingerprints = files
+    let mut file_fingerprints = files
         .iter()
         .map(|relative| {
+            if harness == SetupHarness::Pi
+                && matches!(relative.as_str(), semantic::CONFIG_FILE | "lefthook.yml")
+            {
+                return Ok(format!("{relative}:setup-snapshot"));
+            }
             setup_file_fingerprint(&project_root.join(relative))
                 .map(|digest| format!("{relative}:{digest}"))
         })
         .collect::<Result<Vec<_>, _>>()?
         .join("\n");
-    let identity = stable_storage_digest(&[
-        &project_root.to_string_lossy(),
+    if harness == SetupHarness::Pi {
+        // Keep an empty snapshot distinct from an absent file, even if ignored.
+        file_fingerprints.push_str(&format!(
+            "\nsetup-snapshot-presence:{}:{}",
+            existing.is_some(),
+            hooks_before.is_ok()
+        ));
+    }
+    let approval_root = match harness {
+        SetupHarness::Codex => project_root.to_path_buf(),
+        SetupHarness::Pi => project_root
+            .canonicalize()
+            .map_err(|error| format!("development_system.setup_discovery_failed source={error}"))?,
+    };
+    let codex_configuration = match harness {
+        SetupHarness::Codex => {
+            fs::read_to_string(project_root.join(".codex/config.toml")).unwrap_or_default()
+        }
+        SetupHarness::Pi => String::new(),
+    };
+    // Domain-separate Pi approvals without changing the existing Codex digest.
+    let identity_parts = [
+        "harness:pi",
+        &approval_root.to_string_lossy(),
         configuration,
         &hooks,
         existing.as_deref().unwrap_or(""),
@@ -15131,19 +15573,26 @@ fn semantic_setup_preview(project_root: &Path, arguments: &Value) -> Result<Valu
         &String::from_utf8_lossy(&head.stdout),
         &String::from_utf8_lossy(&repository_state.stdout),
         &file_fingerprints,
-        &fs::read_to_string(project_root.join(".codex/config.toml")).unwrap_or_default(),
+        &codex_configuration,
         if arguments.get("replace_lefthook") == Some(&Value::Bool(true)) {
             "replace"
         } else {
             "preserve"
         },
-    ]);
+    ];
+    let identity = stable_storage_digest(match harness {
+        SetupHarness::Codex => &identity_parts[1..],
+        SetupHarness::Pi => &identity_parts,
+    });
     preview["configuration"] = json!(configuration);
     preview["lefthook_configuration"] = json!(hooks);
     preview["lefthook_configuration_state"] = json!(hooks_state);
     preview["pre_commit_command_ids"] = json!(pre_commit);
     preview["pre_push_command_ids"] = json!(pre_push);
-    preview["preview_identity"] = json!(identity);
+    preview["preview_identity"] = match harness {
+        SetupHarness::Codex => json!(identity),
+        SetupHarness::Pi => json!(format!("pi:{identity}")),
+    };
     preview["proposal_required"] = json!(false);
     Ok(preview)
 }
@@ -15182,7 +15631,10 @@ fn setup_file_fingerprint(path: &Path) -> Result<String, String> {
     Ok(format!("file:{hash:016x}"))
 }
 
-fn require_primary_setup_checkout(project_root: &Path) -> Result<(), String> {
+fn require_primary_setup_checkout(
+    project_root: &Path,
+    harness: SetupHarness,
+) -> Result<(), String> {
     let resolve = |argument: &str| -> Result<PathBuf, String> {
         let output = ProcessCommand::new("git")
             .args(["-C"])
@@ -15202,6 +15654,16 @@ fn require_primary_setup_checkout(project_root: &Path) -> Result<(), String> {
     let git_dir = resolve("--git-dir")?;
     let common_dir = resolve("--git-common-dir")?;
     if git_dir == common_dir {
+        if harness == SetupHarness::Pi {
+            let canonical = |path: &Path| {
+                path.canonicalize().map_err(|error| {
+                    format!("development_system.setup_git_inspection_failed source={error}")
+                })
+            };
+            if canonical(project_root)? != canonical(&resolve("--show-toplevel")?)? {
+                return Err("development_system.setup_git_root_required".to_string());
+            }
+        }
         return Ok(());
     }
     let primary = common_dir
@@ -26794,8 +27256,13 @@ mod tests {
         let input = BufReader::with_capacity(1024, Cursor::new(format!("{oversized}{valid}")));
         let mut output = Vec::new();
 
-        run_stdio_with_surface(input, &mut output, ServiceSurface::Full)
-            .expect("stdio server reports and terminates");
+        run_stdio_with_surface(
+            input,
+            &mut output,
+            ServiceSurface::Full,
+            SetupHarness::Codex,
+        )
+        .expect("stdio server reports and terminates");
 
         let responses = String::from_utf8(output)
             .expect("utf8")
@@ -26819,8 +27286,13 @@ mod tests {
         assert_eq!(request.len(), MAX_REQUEST_BYTES);
         let mut output = Vec::new();
 
-        run_stdio_with_surface(Cursor::new(request), &mut output, ServiceSurface::Full)
-            .expect("bounded stdio error response");
+        run_stdio_with_surface(
+            Cursor::new(request),
+            &mut output,
+            ServiceSurface::Full,
+            SetupHarness::Codex,
+        )
+        .expect("bounded stdio error response");
 
         let response_bytes = output
             .strip_suffix(b"\n")
@@ -26865,7 +27337,13 @@ mod tests {
         let input = Cursor::new(format!("{request}\n"));
         let mut output = Vec::new();
 
-        run_stdio_with_surface(input, &mut output, ServiceSurface::Full).expect("stdio response");
+        run_stdio_with_surface(
+            input,
+            &mut output,
+            ServiceSurface::Full,
+            SetupHarness::Codex,
+        )
+        .expect("stdio response");
 
         let response: Value = serde_json::from_slice(&output).expect("json response");
         assert_eq!(response["error"]["code"], -32602);
@@ -26904,7 +27382,13 @@ mod tests {
         let input = Cursor::new(format!("{request}\n"));
         let mut output = Vec::new();
 
-        run_stdio_with_surface(input, &mut output, ServiceSurface::Full).expect("stdio response");
+        run_stdio_with_surface(
+            input,
+            &mut output,
+            ServiceSurface::Full,
+            SetupHarness::Codex,
+        )
+        .expect("stdio response");
 
         let response: Value = serde_json::from_slice(&output).expect("json response");
         assert_eq!(response["error"]["code"], -32603);
@@ -39474,6 +39958,7 @@ pre_filter = "project-pre"
             Cursor::new(format!("{request}\n")),
             &mut output,
             ServiceSurface::PluginAdvisory,
+            SetupHarness::Codex,
         )
         .expect("stdio response");
 

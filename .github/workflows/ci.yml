@@ -34,7 +34,7 @@ jobs:
       matrix:
         include:
           - lane: static
-            commands: validate-marketplace github-actions hyprland-computer-control
+            commands: validate-marketplace github-actions hyprland-computer-control pi-development-system-pack
           - lane: tiber
             commands: tiber-rust tiber-dashboard-smoke
             rust-workspaces: plugins/tiber/rust -> ../../../target/tiber-plugin

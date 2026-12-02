@@ -439,9 +439,7 @@ function sourceIdentity(root) {
   return stream.digest("hex");
 }
 
-function predecessor() {
-  if (!fs.existsSync(target)) return null;
-  const bytes = fs.readFileSync(target);
+function parseCheckpoint(bytes, { strictEncoding = false } = {}) {
   requireThat(
     bytes[bytes.length - 1] === 10 &&
       !bytes.includes(0) &&
@@ -449,7 +447,14 @@ function predecessor() {
       bytes.subarray(0, 14).toString() === "checkpoint-v1 ",
     "malformed checkpoint predecessor",
   );
-  const record = JSON.parse(bytes.subarray(14));
+  const payload = bytes.subarray(14);
+  const record = JSON.parse(
+    strictEncoding
+      ? new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(
+          payload,
+        )
+      : payload,
+  );
   const variables = {
     generation: JSON.stringify(record.generation),
     predecessor: record.predecessor_sha256 ?? "null",
@@ -471,7 +476,14 @@ function predecessor() {
     Number.isSafeInteger(record.generation) && record.generation >= 0,
     "invalid predecessor generation",
   );
-  const recordDigest = digest(bytes);
+  return { record, digest: digest(bytes) };
+}
+
+function predecessor() {
+  if (!fs.existsSync(target)) return null;
+  const { record, digest: recordDigest } = parseCheckpoint(
+    fs.readFileSync(target),
+  );
   let context = null;
   if (fs.existsSync(receipts))
     for (const entry of fs.readdirSync(receipts)) {
@@ -1312,8 +1324,163 @@ function prepare(operationId, operation, inputFile) {
   };
 }
 
+// Bound the passive status reader independently of the authoritative writer.
+const maxStatusRecordBytes = 1024 * 1024;
+
+function readStatusRecord(latest) {
+  const fd = fs.openSync(
+    latest,
+    fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+  );
+  let opened;
+  let bytes;
+  try {
+    opened = fs.fstatSync(fd);
+    requireThat(opened.isFile(), "expected a regular checkpoint file");
+    requireThat(opened.size <= maxStatusRecordBytes, "checkpoint is too large");
+    bytes = Buffer.allocUnsafe(opened.size + 1);
+    let offset = 0;
+    while (offset < bytes.length) {
+      const count = fs.readSync(fd, bytes, offset, bytes.length - offset, null);
+      if (count === 0) break;
+      offset += count;
+    }
+    requireThat(
+      offset === opened.size,
+      "checkpoint size changed while reading",
+    );
+    bytes = bytes.subarray(0, offset);
+  } finally {
+    fs.closeSync(fd);
+  }
+  const parsed = parseCheckpoint(bytes, { strictEncoding: true });
+  requireThat(
+    parsed.record.generation === 0 ||
+      /^[a-f0-9]{64}$/u.test(parsed.record.predecessor_sha256 ?? ""),
+    "invalid checkpoint predecessor digest",
+  );
+  return { ...parsed, opened };
+}
+
+function unchangedStatusFile(latest, opened) {
+  const current = fs.lstatSync(latest, { throwIfNoEntry: false });
+  return (
+    current !== undefined &&
+    ["dev", "ino", "size", "mtimeMs", "ctimeMs"].every(
+      (key) => opened[key] === current[key],
+    )
+  );
+}
+
+function checkoutGit(project) {
+  const env = { ...process.env };
+  // The status command observes --project, not an inherited index or Git dir.
+  const localNames = execFileSync("git", ["rev-parse", "--local-env-vars"], {
+    cwd: project,
+    encoding: "utf8",
+  });
+  for (const name of localNames.trim().split("\n")) delete env[name];
+  delete env.GIT_CEILING_DIRECTORIES;
+  return (cwd, ...argv) =>
+    execFileSync("git", argv, { cwd, env, encoding: "utf8" });
+}
+
+function checkpointStatus(project, id) {
+  const statusGit = checkoutGit(project);
+  const checkout = statusGit(project, "rev-parse", "--show-toplevel").slice(
+    0,
+    -1,
+  );
+  const common = statusGit(
+    checkout,
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+  ).slice(0, -1);
+  // Git resolves refs only: no diff, filters, remote calls, or writer locks.
+  const readHead = () => {
+    try {
+      return statusGit(
+        checkout,
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "HEAD",
+      ).trim();
+    } catch (error) {
+      if (error.status !== 1) throw error;
+      return null;
+    }
+  };
+  const head = readHead();
+  const base = {
+    checkout,
+    head_oid: head,
+    checkpoint_id: id ?? null,
+    status: "unbound",
+    reason: null,
+    generation: null,
+    record_sha256: null,
+    next_action: null,
+    recorded_head_oid: null,
+    live_reconciliation: "not_performed",
+  };
+  if (id === undefined) return base;
+  requireThat(/^[A-Za-z0-9._-]+$/u.test(id), "invalid checkpoint id");
+  const latest = path.join(
+    common,
+    "development-system",
+    "checkpoints",
+    `${id}.latest`,
+  );
+  const pendingPath = `${latest}.pending-operation`;
+  const hold = (reason) => ({ ...base, status: "hold", reason });
+  const hasPending = () =>
+    fs.lstatSync(pendingPath, { throwIfNoEntry: false }) !== undefined;
+  try {
+    if (hasPending()) return hold("pending_publication");
+    const { record, digest: recordDigest, opened } = readStatusRecord(latest);
+    const currentHead = readHead();
+    if (head !== currentHead)
+      return { ...hold("head_changed"), head_oid: currentHead };
+    if (hasPending()) return hold("pending_publication");
+    // Check identity after Git completes in case publication replaced the file.
+    if (!unchangedStatusFile(latest, opened)) return hold("checkpoint_changed");
+    const legacyReview =
+      record.state === "committed" &&
+      record.delivery.mode === "direct-to-trunk" &&
+      (record.next_action === "terminal-review" ||
+        (record.next_action === "push" &&
+          record.gates.increment_review_receipt == null));
+    const reason =
+      record.snapshot.head_oid !== currentHead
+        ? "head_mismatch"
+        : legacyReview
+          ? "legacy_review"
+          : null;
+    return {
+      ...base,
+      status: reason === null ? "recorded" : "hold",
+      reason,
+      generation: record.generation,
+      record_sha256: recordDigest,
+      next_action: record.next_action,
+      recorded_head_oid: record.snapshot.head_oid,
+    };
+  } catch (error) {
+    return hold(
+      error.code === "ENOENT" ? "missing_checkpoint" : "invalid_checkpoint",
+    );
+  }
+}
+
 try {
   switch (command) {
+    case "status":
+      process.stdout.write(
+        `${JSON.stringify(checkpointStatus(target, args[0]))}\n`,
+      );
+      break;
     case "snapshot":
       repositoryRoot = gitText("rev-parse", "--show-toplevel");
       process.stdout.write(`${JSON.stringify(snapshot(repositoryRoot))}\n`);

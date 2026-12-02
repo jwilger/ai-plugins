@@ -196,6 +196,35 @@ doctor_command() {
   fi
 }
 
+checkpoint_status_command() {
+  local project=. format=json
+  local -a checkpoint=()
+  while (($#)); do
+    case "$1" in
+      --project | --format | --checkpoint-id)
+        local option=$1
+        if (($# < 2)); then
+          die "development_system.missing_option_value option=$option"
+        fi
+        case "$2" in
+          --project | --format | --checkpoint-id)
+            die "development_system.missing_option_value option=$option"
+            ;;
+        esac
+        case "$option" in
+          --project) project=$2 ;;
+          --format) format=$2 ;;
+          --checkpoint-id) checkpoint=("$2") ;;
+        esac
+        shift 2
+        ;;
+      *) die "development_system.unknown_option option=$1" ;;
+    esac
+  done
+  [[ "$format" == json ]] || die "development_system.unsupported_format format=$format"
+  exec node "$plugin_root/scripts/checkpoint-operations.mjs" status "$project" "${checkpoint[@]}"
+}
+
 ensure_current_binaries() {
   if development_system_installation_matches_plugin "$plugin_root"; then
     return
@@ -209,6 +238,10 @@ case "${1:-}" in
   architecture-check)
     shift
     exec node "$plugin_root/scripts/check-architecture-policy.mjs" "$@"
+    ;;
+  checkpoint-status)
+    shift
+    checkpoint_status_command "$@"
     ;;
   setup)
     shift

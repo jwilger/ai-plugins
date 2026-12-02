@@ -7,7 +7,7 @@ set shell := ["bash", "-eu", "-o", "pipefail", "-c"]
 default: ci
 
 # Full local quality gate.
-ci: validate-marketplace github-actions hyprland-computer-control tiber-rust development-discipline-rust tiber-dashboard-smoke tiber-mutants bats
+ci: validate-marketplace github-actions hyprland-computer-control tiber-rust development-discipline-rust tiber-dashboard-smoke tiber-mutants pi-development-system-pack bats
 
 # Build the guarded runtime and run offline Python/C checks without desktop input.
 hyprland-computer-control:
@@ -37,6 +37,10 @@ development-discipline-rust:
 
 install-development-system-binaries *args:
     scripts/install-development-system-binaries.sh {{args}}
+
+# Validate the Pi package closure and archive contract without release credentials.
+pi-development-system-pack:
+    python3 scripts/development-system/pi-pack-test.py
 
 # Browser smoke coverage for the read-only tiber dashboard.
 tiber-dashboard-smoke:

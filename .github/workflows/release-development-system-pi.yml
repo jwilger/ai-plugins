@@ -1,0 +1,183 @@
+name: Release Development System for Pi to npm
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Development System native release tag
+        required: true
+        type: string
+      publish:
+        description: Publish to npm (default is build and test only)
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: release-development-system-pi
+  cancel-in-progress: false
+
+jobs:
+  pack:
+    if: >-
+      github.repository == 'jwilger/ai-plugins' &&
+      github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      attestations: read
+      contents: read
+    outputs:
+      filename: ${{ steps.pack.outputs.filename }}
+      digest: ${{ steps.pack.outputs.digest }}
+      version: ${{ steps.pack.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify native release and exact trunk CI
+        id: native
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          part='(0|[1-9][0-9]*)'
+          [[ "$TAG" =~ ^development-system-v$part\.$part\.$part$ ]]
+          sha=$(git rev-parse --verify "refs/tags/$TAG^{commit}")
+          git merge-base --is-ancestor "$sha" HEAD
+          remote_sha=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq '.object | select(.type == "commit") | .sha')
+          [ "$sha" = "$remote_sha" ]
+          archive="$TAG-linux-x86_64.tar.gz"
+          gh api "repos/$GH_REPO/releases/tags/$TAG" |
+            jq -e --arg tag "$TAG" --arg archive "$archive" '
+              .tag_name == $tag and .immutable == true and
+              .draft == false and .prerelease == false and
+              ([.assets[].name] | contains([$archive, $archive + ".sha256"]))
+            ' >/dev/null
+          gh api --method GET "repos/$GH_REPO/actions/workflows/ci.yml/runs" \
+            -f head_sha="$sha" -f branch=main -f event=push -f status=success |
+            jq -e --arg sha "$sha" --arg repo "$GH_REPO" '
+              any(.workflow_runs[]; .head_sha == $sha and .head_branch == "main" and
+                .head_repository.full_name == $repo and .event == "push" and
+                .conclusion == "success")
+            ' >/dev/null
+          gh release download "$TAG" --dir "$RUNNER_TEMP/native" \
+            --pattern "$archive" --pattern "$archive.sha256"
+          for asset in "$archive" "$archive.sha256"; do
+            gh attestation verify "$RUNNER_TEMP/native/$asset" --repo "$GH_REPO" \
+              --signer-workflow "$GH_REPO/.github/workflows/release-development-system.yml" \
+              --source-ref refs/heads/main --source-digest "$sha" --deny-self-hosted-runners
+          done
+          printf 'archive=%s\nsha=%s\n' "$archive" "$sha" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "26.12.1"
+          package-manager-cache: false
+
+      - name: Pack and smoke-test the exact tarball
+        id: pack
+        env:
+          TAG: ${{ inputs.tag }}
+          ARCHIVE: ${{ steps.native.outputs.archive }}
+          SHA: ${{ steps.native.outputs.sha }}
+        run: |
+          set -euo pipefail
+          git worktree add --detach "$RUNNER_TEMP/tagged-source" "$SHA"
+          cd "$RUNNER_TEMP/tagged-source"
+          tarball=$(scripts/development-system/pi-pack-npm.sh "$TAG" \
+            "$RUNNER_TEMP/native/$ARCHIVE" "$RUNNER_TEMP/native/$ARCHIVE.sha256" "$RUNNER_TEMP/npm")
+          version=$(tar -xOf "$tarball" package/package.json | jq -er 'select(.name == "pi-development-system") | .version')
+          filename=${tarball##*/}
+          part='(0|[1-9][0-9]*)'
+          [[ "$version" =~ ^$part\.$part\.$part$ ]]
+          [ "$filename" = "pi-development-system-$version.tgz" ]
+          digest=$(sha256sum "$tarball"); digest=${digest%% *}
+          npm install --prefix "$RUNNER_TEMP/pi" --no-audit --no-fund \
+            --ignore-scripts @earendil-works/pi-coding-agent@1.7.0
+          export PATH="$RUNNER_TEMP/pi/node_modules/.bin:$PATH"
+          python3 scripts/development-system/pi-smoke.py --npm-tarball "$tarball" --version "$version"
+          python3 scripts/development-system/pi-smoke.py --npm-tarball "$tarball" --version "$version" --pinned-upgrades
+          (
+            cd "$(dirname "$tarball")"
+            printf '%s  %s\n' "$digest" "$filename" > SHA256SUMS
+            sha256sum --check SHA256SUMS
+          )
+          printf 'filename=%s\ndigest=%s\nversion=%s\n' "$filename" "$digest" "$version" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pi-development-system-npm
+          path: |
+            ${{ runner.temp }}/npm/*.tgz
+            ${{ runner.temp }}/npm/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    if: inputs.publish
+    needs: pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: pi-development-system-npm
+          path: dist
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "26.12.1"
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+
+      - name: Publish the verified tarball through npm Trusted Publishing
+        working-directory: dist
+        env:
+          FILENAME: ${{ needs.pack.outputs.filename }}
+          DIGEST: ${{ needs.pack.outputs.digest }}
+          VERSION: ${{ needs.pack.outputs.version }}
+        run: |
+          set -euo pipefail
+          part='(0|[1-9][0-9]*)'
+          [[ "$VERSION" =~ ^$part\.$part\.$part$ ]]
+          [[ "$DIGEST" =~ ^[a-f0-9]{64}$ ]]
+          [ "$FILENAME" = "pi-development-system-$VERSION.tgz" ]
+          shopt -s nullglob dotglob
+          files=(./*.tgz)
+          [ "${#files[@]}" -eq 1 ]
+          [ "${files[0]}" = "./$FILENAME" ]
+          printf '%s  ./%s\n' "$DIGEST" "$FILENAME" | sha256sum --check --strict
+          tar -xOf "./$FILENAME" package/package.json |
+            jq -e --arg version "$VERSION" '.name == "pi-development-system" and .version == $version' >/dev/null
+          npm publish "./$FILENAME" --access public --tag experimental --ignore-scripts
+
+  verify-public:
+    needs: [pack, publish]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: "26.12.1"
+          package-manager-cache: false
+      - name: Verify the exact public pin and dist-tag
+        env:
+          VERSION: ${{ needs.pack.outputs.version }}
+          DIGEST: ${{ needs.pack.outputs.digest }}
+        run: |
+          set -euo pipefail
+          scripts/development-system/pi-verify-public.sh "$VERSION" "$DIGEST"
