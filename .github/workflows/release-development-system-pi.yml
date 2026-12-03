@@ -110,6 +110,8 @@ jobs:
             sha256sum --check SHA256SUMS
           )
           printf 'filename=%s\ndigest=%s\nversion=%s\n' "$filename" "$digest" "$version" >> "$GITHUB_OUTPUT"
+          printf '### Smoke-tested npm tarball\n\n- File: %s\n- SHA-256: %s\n- Tagged source: %s\n' \
+            "$filename" "$digest" "$SHA" >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

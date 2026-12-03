@@ -12,14 +12,24 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 registry=https://registry.npmjs.org
 package=pi-development-system
+# npm rejects assigning both config layers to the same file.
+: > "$work/user.npmrc"
+: > "$work/global.npmrc"
+cert_env=()
+for key in SSL_CERT_FILE NODE_EXTRA_CA_CERTS; do
+    if [ -n "${!key:-}" ]; then
+        cert_env+=("$key=${!key}")
+    fi
+done
 npm_public() {
-    env -i PATH="$PATH" HOME="$work" NPM_CONFIG_USERCONFIG=/dev/null \
-        NPM_CONFIG_GLOBALCONFIG=/dev/null NPM_CONFIG_CACHE="$work/cache" \
-        SSL_CERT_FILE="${SSL_CERT_FILE:-}" \
+    env -i PATH="$PATH" HOME="$work" NPM_CONFIG_USERCONFIG="$work/user.npmrc" \
+        NPM_CONFIG_GLOBALCONFIG="$work/global.npmrc" NPM_CONFIG_CACHE="$work/cache" \
+        "${cert_env[@]}" \
         npm --registry "$registry" --fetch-retries=0 --fetch-timeout=15000 "$@"
 }
 cd "$work"
-[ "$(npm_public view "$package" 'dist-tags.experimental')" = "$version" ]
+published_tag=$(npm_public view "$package" 'dist-tags.experimental')
+[ "$published_tag" = "$version" ]
 filename=$(npm_public pack --ignore-scripts "$package@$version")
 [ "$filename" = "$package-$version.tgz" ]
 printf '%s  %s\n' "$digest" "$filename" | sha256sum --check --strict

@@ -47,11 +47,16 @@ and installs a stack-specific project Lefthook configuration with both
 pre-commit and pre-push jobs; installed workflow guidance relies on those Git
 hooks rather than duplicating their verification commands manually.
 
-## Using Tiber with Pi
+## Using Pi on Linux x86_64
+
+Install the [experimental Development System adapter](plugins/development-system/README.md)
+with `pi install npm:pi-development-system@0.1.0`. It supports advisory setup,
+diagnostics, and read-only checkpoint status on Pi 1.7.0, not the Codex review
+or delivery workflow.
 
 The [standalone Tiber package](plugins/tiber/README.md#pi-linux-x86_64) installs
-via `pi install` on Linux x86_64. It provisions the native binary and makes its
-MCP tools available without Codex. The rest of the marketplace is Codex-only.
+independently via `pi install`. Both packages work without Codex installed;
+the rest of the marketplace is Codex-only.
 
 ## Using the plugins well
 
