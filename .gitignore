@@ -10,6 +10,10 @@
 # are resolved from the local XDG data directory during setup.
 /.codex/config.toml
 
+# Local Pi goal history and its generated pool snapshot, not project config.
+/.pi/goals/
+/.pi/.goals-pool-snapshot.json
+
 # Unsupported Claude Code leftovers may still exist in upgraded checkouts.
 # Keep owner-local settings and worktrees out of Git without treating them as
 # supported marketplace surfaces.

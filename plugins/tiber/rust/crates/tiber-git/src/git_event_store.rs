@@ -491,7 +491,7 @@ impl EventStore for GitEventStore {
             return Ok(appended);
         };
         #[cfg(test)]
-        run_before_initial_publish_hook(&self.repository);
+        run_publish_hook(&BEFORE_INITIAL_PUBLISH_HOOK, &self.repository);
 
         let publication = if stage.has_remote_authority {
             publish_remote(
@@ -552,7 +552,7 @@ impl EventStore for GitEventStore {
                         return Ok(appended);
                     };
                     #[cfg(test)]
-                    run_before_rebased_publish_hook(&self.repository);
+                    run_publish_hook(&BEFORE_REBASED_PUBLISH_HOOK, &self.repository);
                     match if merged.has_remote_authority {
                         publish_remote(
                             &self.repository,
@@ -657,28 +657,23 @@ impl EventStore for GitEventStore {
     }
 }
 
+// A fixture may only inject callbacks into publishes for its own repository.
 #[cfg(test)]
-type RebasedPublishHook = Box<dyn FnMut(&Path) + Send>;
+type PublishHooks = std::sync::Mutex<std::collections::BTreeMap<PathBuf, Box<dyn FnOnce() + Send>>>;
 
 #[cfg(test)]
-static BEFORE_INITIAL_PUBLISH_HOOK: std::sync::Mutex<Option<RebasedPublishHook>> =
-    std::sync::Mutex::new(None);
+static BEFORE_INITIAL_PUBLISH_HOOK: PublishHooks =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 #[cfg(test)]
-static BEFORE_REBASED_PUBLISH_HOOK: std::sync::Mutex<Option<RebasedPublishHook>> =
-    std::sync::Mutex::new(None);
+static BEFORE_REBASED_PUBLISH_HOOK: PublishHooks =
+    std::sync::Mutex::new(std::collections::BTreeMap::new());
 
 #[cfg(test)]
-fn run_before_initial_publish_hook(repository: &Path) {
-    if let Some(mut hook) = BEFORE_INITIAL_PUBLISH_HOOK.lock().unwrap().take() {
-        hook(repository);
-    }
-}
-
-#[cfg(test)]
-fn run_before_rebased_publish_hook(repository: &Path) {
-    if let Some(mut hook) = BEFORE_REBASED_PUBLISH_HOOK.lock().unwrap().take() {
-        hook(repository);
+fn run_publish_hook(hooks: &PublishHooks, repository: &Path) {
+    let hook = hooks.lock().unwrap().remove(repository);
+    if let Some(hook) = hook {
+        hook();
     }
 }
 
@@ -1645,22 +1640,28 @@ mod tests {
 
         let initial_origin = origin.clone();
         let initial_disjoint = disjoint_head.clone();
-        *BEFORE_INITIAL_PUBLISH_HOOK.lock().unwrap() = Some(Box::new(move |_| {
-            require_git(
-                &initial_origin,
-                &["update-ref", REMOTE_HEAD, &initial_disjoint],
-            );
-        }));
+        BEFORE_INITIAL_PUBLISH_HOOK.lock().unwrap().insert(
+            repository.clone(),
+            Box::new(move || {
+                require_git(
+                    &initial_origin,
+                    &["update-ref", REMOTE_HEAD, &initial_disjoint],
+                );
+            }),
+        );
 
         let hook_origin = origin.clone();
         let hook_winner = winner_head.clone();
         let hook_expected = disjoint_head.clone();
-        *BEFORE_REBASED_PUBLISH_HOOK.lock().unwrap() = Some(Box::new(move |_| {
-            require_git(
-                &hook_origin,
-                &["update-ref", REMOTE_HEAD, &hook_winner, &hook_expected],
-            );
-        }));
+        BEFORE_REBASED_PUBLISH_HOOK.lock().unwrap().insert(
+            repository.clone(),
+            Box::new(move || {
+                require_git(
+                    &hook_origin,
+                    &["update-ref", REMOTE_HEAD, &hook_winner, &hook_expected],
+                );
+            }),
+        );
 
         let result = GitEventStore::open(&repository)
             .unwrap()
@@ -1730,12 +1731,15 @@ mod tests {
 
         let initial_origin = origin.clone();
         let initial_authority = authority.clone();
-        *BEFORE_INITIAL_PUBLISH_HOOK.lock().unwrap() = Some(Box::new(move |_| {
-            require_git(
-                &initial_origin,
-                &["update-ref", REMOTE_HEAD, &initial_authority],
-            );
-        }));
+        BEFORE_INITIAL_PUBLISH_HOOK.lock().unwrap().insert(
+            repository.clone(),
+            Box::new(move || {
+                require_git(
+                    &initial_origin,
+                    &["update-ref", REMOTE_HEAD, &initial_authority],
+                );
+            }),
+        );
         let receive_hook = origin.join("hooks/pre-receive");
         fs::write(&receive_hook, "#!/bin/sh\nexit 1\n").unwrap();
         #[cfg(unix)]

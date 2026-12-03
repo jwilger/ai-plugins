@@ -31,12 +31,12 @@ function binding(ctx: ExtensionContext): string | undefined {
 
 const extension: ExtensionFactory = (pi) => {
   if (
-    VERSION !== "1.7.0" ||
+    (VERSION !== "1.7.0" && !/^1\.8\.(?:0|[1-9]\d*)$/u.test(VERSION)) ||
     process.platform !== "linux" ||
     process.arch !== "x64"
   ) {
     throw new Error(
-      "Experimental Development System requires Pi 1.7.0 on Linux x86_64.",
+      "Experimental Development System requires Pi 1.7.0 or a stable Pi 1.8.x release on Linux x86_64.",
     );
   }
 

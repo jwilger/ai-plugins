@@ -34,6 +34,6 @@ jq -e --arg version "$version" 'select(.name == "tiber" and .version == $version
   cpu: ["x64"],
   pi: {extensions: ["./pi/extension.ts"]}
 }' "$work/plugin.json" > "$work/package.json"
-cp -- "$root/scripts/tiber/pi-npm-readme.md" "$work/README.md"
+git -C "$root" show "$snapshot:scripts/tiber/pi-npm-readme.md" > "$work/README.md"
 
 (cd -- "$work" && npm pack --ignore-scripts --pack-destination "$output")

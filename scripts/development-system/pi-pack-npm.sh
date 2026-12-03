@@ -18,7 +18,7 @@ import tempfile
 
 
 PACKAGE = "pi-development-system"
-VERSION = "0.1.1"
+VERSION = "0.1.2"
 PLUGIN = "plugins/development-system/"
 BINARY = "development-discipline-mcp"
 REPOSITORY = "https://github.com/jwilger/ai-plugins"

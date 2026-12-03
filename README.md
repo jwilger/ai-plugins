@@ -8,8 +8,8 @@ screenshots and pointer tasks. Codex and Linux x86_64 are the required targets.
 
 | Plugin                                                                   | Harness   | Description                                                                                  | Version |
 | ------------------------------------------------------------------------ | --------- | -------------------------------------------------------------------------------------------- | ------- |
-| [development-system](plugins/development-system/README.md)               | Codex     | Advisory repository setup, structured multi-agent review, and delivery workflow.             | 10.4.2  |
-| [tiber](plugins/tiber/README.md)                                         | Codex, Pi | Independent Git-backed task board, CLI, MCP server, and dashboard.                           | 1.6.1   |
+| [development-system](plugins/development-system/README.md)               | Codex     | Advisory repository setup, structured multi-agent review, and delivery workflow.             | 10.4.3  |
+| [tiber](plugins/tiber/README.md)                                         | Codex, Pi | Independent Git-backed task board, CLI, MCP server, and dashboard.                           | 1.6.2   |
 | [hyprland-computer-control](plugins/hyprland-computer-control/README.md) | Codex     | Guarded screenshots and pointer actions for an authorized local Hyprland on Wayland session. | 0.1.4   |
 
 ## Using the marketplace (Codex)
@@ -49,14 +49,17 @@ hooks rather than duplicating their verification commands manually.
 
 ## Using Pi on Linux x86_64
 
-Install the [experimental Development System adapter](plugins/development-system/README.md)
-with `pi install npm:pi-development-system@0.1.0`. It supports advisory setup,
-diagnostics, and read-only checkpoint status on Pi 1.7.0, not the Codex review
-or delivery workflow.
+The [experimental Development System adapter](plugins/development-system/README.md)
+adds advisory setup, diagnostics, and read-only checkpoint status, not the Codex
+review or delivery workflow. The published `0.1.1` pin requires Pi 1.7.0.
+Support for Pi 1.8.x starts with the `0.1.2` release candidate; see the
+[release runbook](docs/development-system-pi-release.md) for publication and
+verification requirements.
 
-The [standalone Tiber package](plugins/tiber/README.md#pi-linux-x86_64) installs
-independently via `pi install`. Both packages work without Codex installed;
-the rest of the marketplace is Codex-only.
+The [standalone Tiber package](plugins/tiber/README.md#pi-linux-x86_64) already
+supports Pi 1.8.x and installs independently with `pi install npm:pi-tiber`.
+Both packages work without Codex installed; the rest of the marketplace is
+Codex-only.
 
 ## Using the plugins well
 

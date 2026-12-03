@@ -22,14 +22,14 @@ creating the top-level tasks for the rename/merge work.
 
 ### Pi (Linux x86_64)
 
-With Pi 1.7.0 and its built-in MCP support enabled, install
+With Pi 1.8.x (or Pi 1.7.0) and its built-in MCP support enabled, install
 [`pi-tiber` from npm](https://www.npmjs.com/package/pi-tiber):
 
 ```shell
 pi install npm:pi-tiber
 ```
 
-To pin this release, use `pi install npm:pi-tiber@1.6.1` instead. If you
+To pin the published 1.6.1 release, use `pi install npm:pi-tiber@1.6.1` instead. If you
 installed the original Git package, remove it first with
 `pi remove git:github.com/jwilger/ai-plugins@tiber-v1.6.0` so only one copy
 registers the server.

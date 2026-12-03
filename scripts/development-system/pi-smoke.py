@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Smoke-test the exact Development System npm package in disposable Pi 1.7.0 profiles."""
+"""Smoke-test the exact Development System npm package in disposable Pi profiles."""
 
 import argparse
 import base64
@@ -700,7 +700,7 @@ def main():
         parser.error("--version must be an exact stable semver")
     ds_pin = f"{DS}@{args.version}"
     pi = shutil.which("pi")
-    require(pi, "Pi 1.7.0 must be installed on PATH")
+    require(pi, "Pi 1.7.0 or stable Pi 1.8.x must be installed on PATH")
     tarballs = {
         pin: path
         for pin, path in ((ds_pin, args.npm_tarball), (TIBER, args.tiber_tarball))
@@ -715,7 +715,10 @@ def main():
         registry = stack.enter_context(npm_registry(tarballs)) if tarballs else PUBLIC
         env = isolated_environment(root)
         version = run(pi, "--version", cwd=root, env=env).strip()
-        require(version == "1.7.0", f"Expected Pi 1.7.0, found {version}")
+        require(
+            re.fullmatch(r"1\.(?:7\.0|8\.(?:0|[1-9][0-9]*))", version),
+            f"Expected Pi 1.7.0 or stable Pi 1.8.x, found {version}",
+        )
         repo = root / "repo"
         origin = root / "origin.git"
         run("git", "init", "-qb", "main", repo, cwd=root, env=env)

@@ -4,9 +4,11 @@ The [Pi release workflow](https://github.com/jwilger/ai-plugins/actions/workflow
 starts from `main` and an immutable `development-system-vX.Y.Z` native release.
 The versioned tag must point to the exact source commit with successful trunk
 CI. The workflow verifies native build attestations and smoke-tests the exact
-npm tarball on Pi 1.7.0 for Linux x86_64. With `publish` omitted or false, it
-uploads the tested tarball and `SHA256SUMS` without writing to npm. Never move
-a tag or rebuild a tarball to replace a published version.
+npm tarball on Pi 1.8.0 for Linux x86_64, starting with the 0.1.2 package.
+Older packages require the Pi 1.7.0 tooling from their tagged checkout.
+With `publish` omitted or false, the workflow uploads the tested tarball and
+`SHA256SUMS` without writing to npm. Never move a tag or rebuild a tarball to
+replace a published version.
 
 Before pushing a new Pi-capable native version, a repository administrator
 must confirm that immutable releases are enabled:
@@ -47,7 +49,7 @@ dist=$(mktemp -d) &&
 Complete npm's interactive 2FA if prompted. Publish directly; `experimental`
 is a public distribution tag, not a staging step. After publication, run
 `scripts/development-system/pi-verify-public.sh 0.1.0 <tested-tarball-sha256>` in
-the Nix devshell. This verifies the public dist-tag and the downloaded bytes,
+the Nix devshell from the corresponding tagged checkout. This verifies the public dist-tag and the downloaded bytes,
 then runs the exact-pin install and lifecycle smoke in a fresh Pi profile.
 Only after this passes may the user-facing catalog advertise the public pin.
 

@@ -3,8 +3,9 @@
 Configured repository development, task tracking, and independent review for Codex.
 
 An [experimental Pi adapter](../../docs/adr/0029-experimental-pi-development-system.md)
-adds advisory setup and read-only checkpoint status for Pi 1.7.0 on Linux
-x86_64. It does not provide Codex review or delivery parity. See the
+adds advisory setup and read-only checkpoint status on Linux x86_64. It does
+not provide Codex review or delivery parity. The published `0.1.1` pin requires
+Pi 1.7.0; the `0.1.2` candidate adds stable Pi 1.8.x support. See the
 [Pi release runbook](../../docs/development-system-pi-release.md) for release
 and verification requirements.
 

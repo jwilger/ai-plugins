@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing Tiber release tag (for example, tiber-v1.6.0)
+        description: Existing Tiber release tag with npm packaging (tiber-v1.6.1 or later)
         required: true
         type: string
       publish:
@@ -73,7 +73,7 @@ jobs:
           bash scripts/tiber/pack-pi-npm.sh "$TAG" "$RUNNER_TEMP/tiber-npm"
           npm install --prefix "$RUNNER_TEMP/pi" --no-audit --no-fund \
             --ignore-scripts \
-            @earendil-works/pi-coding-agent@1.7.0
+            @earendil-works/pi-coding-agent@1.8.0
           export PATH="$RUNNER_TEMP/pi/node_modules/.bin:$PATH"
           tarball="$RUNNER_TEMP/tiber-npm/pi-tiber-${TAG#tiber-v}.tgz"
           python3 scripts/tiber/pi-smoke.py --npm-tarball "$tarball"
