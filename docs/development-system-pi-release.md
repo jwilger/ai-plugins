@@ -65,7 +65,13 @@ and does not invoke npm staging. npm expires
 unvalidated connections after two days; set up the connection when an unpublished
 version is ready for its first CI publish.
 
-Run a build-only dispatch first. Then use `publish=true` with the same versioned
+Run a build-only dispatch first. Before publishing a candidate that changes
+review or delivery, follow the [packaged delivery fixture instructions](../scripts/development-system/pi-npm-readme.md#artifact-verification)
+with that exact tarball. Retain the tarball digest and results for the linked
+review-through-closure, `--unlinked`, and `--repair` runs. The ordinary
+install/remove smoke alone does not verify delivery.
+
+Then use `publish=true` with the same versioned
 native tag, which again verifies and smokes the candidate before publishing it
 under `experimental`. For an unpublished version, dispatch from `main`:
 

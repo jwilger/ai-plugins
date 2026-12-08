@@ -42,6 +42,210 @@ fn task_state_uses_only_the_tiber_event_branch() {
 }
 
 #[test]
+fn delivery_readback_joins_status_and_pr_at_the_authoritative_revision() {
+    let dir = TempDir::new().unwrap();
+    let repository = dir.path().join("repo");
+    let remote = dir.path().join("remote");
+    git(dir.path(), ["init", repository.to_str().unwrap()]);
+    git(dir.path(), ["init", "--bare", remote.to_str().unwrap()]);
+    git(&repository, ["config", "user.name", "Tiber Test"]);
+    git(
+        &repository,
+        ["config", "user.email", "tiber@example.invalid"],
+    );
+    git(&repository, ["config", "commit.gpgsign", "false"]);
+    git(
+        &repository,
+        ["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+
+    tiber_git::init_repository_at(&repository).unwrap();
+    let task = tiber_git::create_task_at(&repository, "Resume delivery").unwrap();
+    tiber_git::transition_task_at(&repository, &task.path, "in-progress").unwrap();
+    let origin = remote.to_str().unwrap();
+    let pr_url = "https://github.com/fixture/resume/pull/22";
+    let before = tiber_git::delivery_task_snapshot_at(&repository, &task.path, origin).unwrap();
+    assert!(before.pr_url.is_none());
+    let link = |revision, url| {
+        tiber_git::link_delivery_pull_at(&repository, origin, revision, &before.stem, url)
+    };
+    assert!(link(&before.revision, "https://github.com/fixture/resume/pull/0").is_err());
+    link(&before.revision, pr_url).unwrap();
+    assert!(link(&before.revision, pr_url).is_err());
+    let revision = output(&remote, ["rev-parse", "refs/heads/tiber"]);
+    let snapshot =
+        tiber_git::delivery_task_snapshot_at(&repository, &task.path, remote.to_str().unwrap())
+            .unwrap();
+    assert_eq!(snapshot.revision, revision.trim());
+    assert_eq!(snapshot.status, "in-progress");
+    assert_eq!(snapshot.pr_url.as_deref(), Some(pr_url));
+    assert!(!snapshot.ci_recovery_hold);
+    link(&snapshot.revision, pr_url).unwrap();
+    assert!(link(
+        &snapshot.revision,
+        "https://github.com/fixture/resume/pull/23"
+    )
+    .is_err());
+    assert_eq!(output(&remote, ["rev-parse", "refs/heads/tiber"]), revision);
+}
+
+#[test]
+fn guarded_review_refuses_stale_board_and_wrong_push_destination() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path().join("repo");
+    let upstream = dir.path().join("upstream");
+    let unrelated = dir.path().join("unrelated");
+    let origin = upstream.to_str().unwrap();
+    git(dir.path(), ["init", root.to_str().unwrap()]);
+    git(dir.path(), ["init", "--bare", origin]);
+    git(dir.path(), ["init", "--bare", unrelated.to_str().unwrap()]);
+    git(&root, ["config", "user.name", "Tiber Test"]);
+    git(&root, ["config", "user.email", "tiber@example.invalid"]);
+    git(&root, ["config", "commit.gpgsign", "false"]);
+    git(&root, ["remote", "add", "origin", origin]);
+    std::fs::write(root.join("README.md"), "fixture\n").unwrap();
+    git(&root, ["add", "README.md"]);
+    git(&root, ["commit", "-m", "Fixture"]);
+    let sha = output(&root, ["rev-parse", "HEAD"]);
+    let range = format!("{0}..{0}", sha.trim());
+
+    tiber_git::init_repository_at(&root).unwrap();
+    let task = tiber_git::create_task_at(&root, "Delivery").unwrap();
+    tiber_git::transition_task_at(&root, &task.path, "in-progress").unwrap();
+    let pr_url = "https://github.com/fixture/review/pull/22";
+    tiber_git::update_task_at(
+        &root,
+        &task.path,
+        tiber_git::TaskUpdate {
+            title: None,
+            summary: None,
+            context: None,
+            tags: None,
+            pr_mr_url: Some(pr_url),
+            pr_mr_status: None,
+        },
+    )
+    .unwrap();
+    let snapshot = || tiber_git::delivery_task_snapshot_at(&root, &task.path, origin).unwrap();
+    let first = snapshot();
+    let publish = |revision, url, id| {
+        tiber_git::record_delivery_review_at(
+            &root,
+            tiber_git::ReviewPublicationFence {
+                origin,
+                revision,
+                task_stem: &first.stem,
+                pr_url: url,
+            },
+            id,
+            "independent-fixture",
+            &["README.md".into()],
+            &range,
+            "clean",
+            "fixture receipt",
+            "2026-11-26T12:00:00Z",
+            &["README.md".into()],
+        )
+    };
+    assert!(publish(
+        &first.revision,
+        "https://github.com/fixture/review/pull/21",
+        "review-1"
+    )
+    .is_err());
+    tiber_git::create_task_at(&root, "Unrelated concurrent edit").unwrap();
+    let second = snapshot();
+    assert!(publish(&first.revision, pr_url, "review-1").is_err());
+    assert_eq!(snapshot().revision, second.revision);
+    git(
+        &root,
+        [
+            "remote",
+            "set-url",
+            "--push",
+            "origin",
+            unrelated.to_str().unwrap(),
+        ],
+    );
+    assert!(publish(&second.revision, pr_url, "review-1").is_err());
+    assert!(!show_ref(&unrelated, "refs/heads/tiber"));
+    assert_eq!(snapshot().revision, second.revision);
+    git(&root, ["config", "--unset-all", "remote.origin.pushurl"]);
+    publish(&second.revision, pr_url, "review-1").unwrap();
+    let saved =
+        tiber_git::delivery_review_snapshot_at(&root, &task.path, origin, "review-1").unwrap();
+    assert!(saved.in_current_clean_streak);
+    assert_ne!(saved.task.revision, second.revision);
+    publish(&saved.task.revision, pr_url, "review-1").unwrap();
+    assert_eq!(snapshot().revision, saved.task.revision);
+
+    // Reject the transport after it is attempted. Generic synchronization must
+    // never turn this fenced ambiguity into another push, even at the same base.
+    let hook = upstream.join("hooks/pre-receive");
+    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    assert!(publish(&saved.task.revision, pr_url, "review-2").is_err());
+    std::fs::remove_file(hook).unwrap();
+    assert!(tiber_git::sync_repository_at(&root).is_err());
+    assert_eq!(
+        output(&upstream, ["rev-parse", "refs/heads/tiber"]).trim(),
+        saved.task.revision
+    );
+    let path = root.join(".git/tiber/pending-publication");
+    let pending: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    let candidate = pending["candidate"].as_str().unwrap();
+    // Simulate an independently resolved publication; synchronization just reads it back.
+    git(
+        &root,
+        ["push", "origin", &format!("{candidate}:refs/heads/tiber")],
+    );
+    tiber_git::sync_repository_at(&root).unwrap();
+    assert!(!path.exists());
+    let result =
+        tiber_git::delivery_review_snapshot_at(&root, &task.path, origin, "review-2").unwrap();
+    assert_eq!(result.task.revision, candidate);
+    assert!(result.in_current_clean_streak);
+
+    // Create a distinct landed commit with the exact reviewed tree and trailer.
+    git(&root, ["commit", "--allow-empty", "-m", "No trailer"]);
+    let without_trailer = output(&root, ["rev-parse", "HEAD"]);
+    let message = format!("Delivery\n\nCloses: {}", first.stem);
+    git(
+        &root,
+        ["commit", "--amend", "--allow-empty", "-m", &message],
+    );
+    let landed = output(&root, ["rev-parse", "HEAD"]);
+    git(&root, ["reset", "--hard", sha.trim()]);
+    let close = |revision, reviewed, merged| {
+        tiber_git::close_delivery_task_at(
+            &root,
+            tiber_git::ReviewPublicationFence {
+                origin,
+                revision,
+                task_stem: &first.stem,
+                pr_url,
+            },
+            reviewed,
+            merged,
+        )
+    };
+    assert!(close(&second.revision, sha.trim(), landed.trim()).is_err());
+    assert!(close(candidate, sha.trim(), without_trailer.trim()).is_err());
+    assert!(close(candidate, without_trailer.trim(), landed.trim()).is_err());
+    assert_eq!(snapshot().revision, candidate);
+    close(candidate, sha.trim(), landed.trim()).unwrap();
+    let closed = snapshot();
+    assert_eq!(closed.status, "done");
+    assert_eq!(closed.completion.unwrap().commit_oid, landed.trim());
+    close(&closed.revision, sha.trim(), landed.trim()).unwrap();
+    assert_eq!(snapshot().revision, closed.revision);
+}
+
+#[test]
 fn create_task_records_board_authority_facts_and_enforces_backlog_capacity() {
     let dir = TempDir::new().unwrap();
     let repository = dir.path().join("repo");

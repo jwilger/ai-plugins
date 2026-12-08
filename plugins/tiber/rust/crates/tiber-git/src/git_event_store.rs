@@ -23,8 +23,10 @@ use eventcore_types::{
     StreamPosition, StreamVersion, StreamWrites,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::Arc;
@@ -37,7 +39,6 @@ use wait_timeout::ChildExt;
 pub const TIBER_BRANCH: &str = "tiber";
 #[cfg(test)]
 const REMOTE_REF: &str = "refs/remotes/origin/tiber";
-#[cfg(test)]
 const REMOTE_HEAD: &str = "refs/heads/tiber";
 const STORE_DIRECTORY: &str = "eventstore";
 const PUBLICATION_RETRIES: usize = 3;
@@ -78,10 +79,10 @@ impl GitEventStoreAuthority {
     fn config(self) -> AuthorityConfig {
         match self {
             Self::Tiber => AuthorityConfig {
-                local_ref: "refs/heads/tiber",
+                local_ref: REMOTE_HEAD,
                 remote: Some(RemoteAuthorityConfig {
                     tracking_ref: "refs/remotes/origin/tiber",
-                    head: "refs/heads/tiber",
+                    head: REMOTE_HEAD,
                 }),
                 state_directory: "tiber",
                 commit_message: "tiber event transaction",
@@ -120,6 +121,12 @@ pub enum GitEventStoreOpenError {
     Publication(PublicationFailure),
     #[error("Earlier Git publication remains pending: {0:?}")]
     EarlierPublication(PublicationFailure),
+    #[error("A Tiber publication hold requires reconciliation")]
+    ReadPublicationHold,
+    #[error("The authoritative remote Tiber revision is missing")]
+    MissingRemoteRevision,
+    #[error("The observed Tiber revision or origin changed; reconcile before retrying")]
+    RemoteFenceChanged,
     #[error(transparent)]
     Io(#[from] std::io::Error),
 }
@@ -192,6 +199,13 @@ pub struct GitEventStore {
     stage: Arc<Mutex<Stage>>,
     operation: Arc<Mutex<()>>,
     append_failure: Arc<Mutex<Option<GitEventStoreOpenError>>>,
+    remote_fence: Option<RemoteTiberFence>,
+}
+
+#[derive(Clone, Debug)]
+struct RemoteTiberFence {
+    origin: String,
+    revision: String,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -208,6 +222,8 @@ struct PendingPublication {
     candidate: String,
     base: Option<String>,
     authority: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    fenced_origin_sha256: Option<String>,
 }
 
 /// A bounded, local recovery marker. This is deliberately not an event-store
@@ -277,7 +293,24 @@ impl GitEventStore {
             stage: Arc::new(Mutex::new(stage)),
             operation: Arc::new(Mutex::new(())),
             append_failure: Arc::new(Mutex::new(None)),
+            remote_fence: None,
         })
+    }
+
+    pub(crate) fn open_fenced_tiber(
+        repository: &Path,
+        origin: &str,
+        revision: &str,
+    ) -> Result<Self, GitEventStoreOpenError> {
+        let mut store = Self::open(repository)?;
+        let fence = RemoteTiberFence {
+            origin: origin.into(),
+            revision: revision.into(),
+        };
+        fence.require_origin(repository)?;
+        fence.require_stage(&store.stage.try_lock().expect("new store is not shared"))?;
+        store.remote_fence = Some(fence);
+        Ok(store)
     }
 
     pub(crate) async fn take_append_failure(&self) -> Option<GitEventStoreOpenError> {
@@ -325,6 +358,12 @@ impl GitEventStore {
     async fn refresh(&self, operation: Operation) -> Result<(), EventStoreError> {
         let refreshed = load_stage(&self.repository, &self.common_directory, self.authority)
             .map_err(|_| store_failure(operation))?;
+        if let Some(fence) = &self.remote_fence {
+            fence
+                .require_origin(&self.repository)
+                .and_then(|()| fence.require_stage(&refreshed))
+                .map_err(|_| store_failure(operation))?;
+        }
         *self.stage.lock().await = refreshed;
         Ok(())
     }
@@ -395,6 +434,34 @@ fn reconcile_pending(
         return Err(GitEventStoreOpenError::Git(
             "pending publication authority changed".into(),
         ));
+    }
+    if let Some(expected) = pending.fenced_origin_sha256.as_deref() {
+        let origin = output_text(require_success(git(
+            repository,
+            ["remote", "get-url", "--all", "origin"],
+        )?)?);
+        let base = pending
+            .base
+            .ok_or(GitEventStoreOpenError::RemoteFenceChanged)?;
+        if origin_digest(&origin) != expected {
+            return Err(GitEventStoreOpenError::RemoteFenceChanged);
+        }
+        let fence = RemoteTiberFence {
+            origin,
+            revision: base,
+        };
+        let head = fence.confirm_head(repository)?;
+        return if contains_candidate(repository, Some(&head), &pending.candidate)? {
+            Ok(SynchronizeOutcome::PublishedPending)
+        } else if head != fence.revision
+            && contains_candidate(repository, Some(&head), &fence.revision)?
+        {
+            // An advance on the append-only board excludes the candidate and
+            // prevents any outstanding push with the old lease from landing.
+            Ok(SynchronizeOutcome::DiscardedUnpublished)
+        } else {
+            Err(GitEventStoreOpenError::ReadPublicationHold)
+        };
     }
     let head = if has_remote_authority {
         confirm_remote(repository, authority)?
@@ -484,6 +551,12 @@ impl EventStore for GitEventStore {
             .collect::<Vec<_>>();
         let stage = load_stage_with_retry(&self.repository, &self.common_directory, self.authority)
             .map_err(|error| diagnosed_store_failure(Operation::AppendEvents, &error))?;
+        if let Some(fence) = &self.remote_fence {
+            require_no_publication_markers(&self.state_directory())
+                .and_then(|()| fence.require_origin(&self.repository))
+                .and_then(|()| fence.require_stage(&stage))
+                .map_err(|error| record_append_failure(&mut failure, error))?;
+        }
         let appended = stage.store.append_events(writes).await?;
         let Some(candidate) = create_candidate(&self.repository, &stage, self.authority)
             .map_err(|error| record_append_failure(&mut failure, error))?
@@ -493,7 +566,17 @@ impl EventStore for GitEventStore {
         #[cfg(test)]
         run_publish_hook(&BEFORE_INITIAL_PUBLISH_HOOK, &self.repository);
 
-        let publication = if stage.has_remote_authority {
+        let publication = if let Some(fence) = &self.remote_fence {
+            fence
+                .require_origin(&self.repository)
+                .map_err(|error| record_append_failure(&mut failure, error))?;
+            persist_pending(
+                &self.pending_publication_path(),
+                &pending_for(self, &candidate, &stage),
+            )
+            .map_err(|error| record_append_failure(&mut failure, error.into()))?;
+            publish_fenced_remote(&self.repository, &candidate, fence)
+        } else if stage.has_remote_authority {
             publish_remote(
                 &self.repository,
                 &candidate,
@@ -511,8 +594,20 @@ impl EventStore for GitEventStore {
 
         match publication {
             Ok(Publication::Confirmed) => {
+                if self.remote_fence.is_some() {
+                    remove_pending(&self.pending_publication_path())
+                        .map_err(|error| record_append_failure(&mut failure, error.into()))?;
+                }
                 *self.stage.lock().await = stage;
                 Ok(appended)
+            }
+            Ok(Publication::Conflict) if self.remote_fence.is_some() => {
+                remove_pending(&self.pending_publication_path())
+                    .map_err(|error| record_append_failure(&mut failure, error.into()))?;
+                Err(record_append_failure(
+                    &mut failure,
+                    GitEventStoreOpenError::RemoteFenceChanged,
+                ))
             }
             Ok(Publication::Conflict) => {
                 let mut refreshed =
@@ -706,6 +801,143 @@ enum Publication {
     Conflict,
 }
 
+/// Disposable read-only view of one observed remote ref. Its pages cannot
+/// refresh independently, and opening it never reconciles or publishes writes.
+pub(crate) struct RemoteTiberSnapshot {
+    stage: Stage,
+    pub(crate) revision: String,
+}
+
+impl RemoteTiberSnapshot {
+    pub(crate) fn open(
+        repository: &Path,
+        expected_origin: &str,
+    ) -> Result<Self, GitEventStoreOpenError> {
+        let authority = GitEventStoreAuthority::Tiber;
+        let common_directory = git_common_directory(repository)?;
+        let _lock = EventStoreOperationLock::acquire(&common_directory, authority)?;
+        let directory = common_directory.join(authority.config().state_directory);
+        require_no_publication_markers(&directory)?;
+        let output = git(repository, ["remote", "get-url", "origin"])?;
+        if !output.status.success() {
+            return Err(GitEventStoreOpenError::MissingRemoteRevision);
+        }
+        let origin = output_text(output);
+        if expected_origin != origin {
+            return Err(GitEventStoreOpenError::MissingRemoteRevision);
+        }
+        let head = authority
+            .config()
+            .remote
+            .expect("Tiber has a remote ref")
+            .head;
+        let revision = fetch_observed_remote_head(repository, head)?;
+        let stage = stage_at_revision(
+            repository,
+            &common_directory,
+            authority,
+            Some(revision.clone()),
+            true,
+        )?;
+        if output_text(require_success(git(
+            repository,
+            ["remote", "get-url", "origin"],
+        )?)?)
+            != origin
+        {
+            return Err(GitEventStoreOpenError::MissingRemoteRevision);
+        }
+        Ok(Self { stage, revision })
+    }
+}
+
+fn require_no_publication_markers(directory: &Path) -> Result<(), GitEventStoreOpenError> {
+    for marker in ["pending-publication", "workflow-blocker.json"] {
+        match fs::symlink_metadata(directory.join(marker)) {
+            Ok(_) => return Err(GitEventStoreOpenError::ReadPublicationHold),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(())
+}
+
+impl RemoteTiberFence {
+    fn require_origin(&self, repository: &Path) -> Result<(), GitEventStoreOpenError> {
+        for args in [
+            ["remote", "get-url", "--all", "origin"].as_slice(),
+            &["remote", "get-url", "--push", "--all", "origin"],
+        ] {
+            let output = git(repository, args.iter().copied())?;
+            if !output.status.success() || output_text(output) != self.origin {
+                return Err(GitEventStoreOpenError::RemoteFenceChanged);
+            }
+        }
+        Ok(())
+    }
+
+    fn require_stage(&self, stage: &Stage) -> Result<(), GitEventStoreOpenError> {
+        if !stage.has_remote_authority || stage.base.as_deref() != Some(self.revision.as_str()) {
+            return Err(GitEventStoreOpenError::RemoteFenceChanged);
+        }
+        Ok(())
+    }
+
+    fn confirm_head(&self, repository: &Path) -> Result<String, GitEventStoreOpenError> {
+        self.require_origin(repository)?;
+        let revision = fetch_observed_remote_head(repository, REMOTE_HEAD)?;
+        self.require_origin(repository)?;
+        Ok(revision)
+    }
+}
+
+fn fetch_observed_remote_head(
+    repository: &Path,
+    head: &str,
+) -> Result<String, GitEventStoreOpenError> {
+    let output = git(repository, ["ls-remote", "--exit-code", "origin", head])?;
+    if output.status.code() == Some(2) {
+        return Err(GitEventStoreOpenError::MissingRemoteRevision);
+    }
+    let advertised = output_text(require_success(output)?);
+    let (oid, name) = advertised
+        .split_once('\t')
+        .ok_or(GitEventStoreOpenError::MissingRemoteRevision)?;
+    if name != head
+        || !matches!(oid.len(), 40 | 64)
+        || !oid.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return Err(GitEventStoreOpenError::MissingRemoteRevision);
+    }
+    // Fetch the advertised object itself, which does not rely on a shared
+    // tracking ref that other callers may update.
+    require_success(git(
+        repository,
+        [
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--refmap=",
+            "--",
+            "origin",
+            oid,
+        ],
+    )?)?;
+    Ok(oid.to_owned())
+}
+
+impl EventReader for RemoteTiberSnapshot {
+    type Error = EventStoreError;
+
+    async fn read_events<E: Event>(
+        &self,
+        filter: EventFilter,
+        page: EventPage,
+    ) -> Result<Vec<(E, StreamPosition)>, Self::Error> {
+        self.stage.store.read_events(filter, page).await
+    }
+}
+
 fn remote_authority_is_available(repository: &Path, authority: GitEventStoreAuthority) -> bool {
     authority.config().remote.is_some()
         && git(repository, ["remote", "get-url", "origin"])
@@ -724,6 +956,22 @@ fn load_stage(
         resolve_optional_ref(repository, authority.config().local_ref)?
     };
 
+    stage_at_revision(
+        repository,
+        common_directory,
+        authority,
+        base,
+        has_remote_authority,
+    )
+}
+
+fn stage_at_revision(
+    repository: &Path,
+    common_directory: &Path,
+    authority: GitEventStoreAuthority,
+    base: Option<String>,
+    has_remote_authority: bool,
+) -> Result<Stage, GitEventStoreOpenError> {
     let directory = TempDir::new()?;
     let work_tree = directory.path().join("work-tree");
     fs::create_dir_all(&work_tree)?;
@@ -800,6 +1048,31 @@ fn merge_disjoint_stage(
     })
 }
 
+fn origin_digest(origin: &str) -> String {
+    Sha256::digest(origin.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn pending_for(store: &GitEventStore, candidate: &str, stage: &Stage) -> PendingPublication {
+    PendingPublication {
+        version: PENDING_VERSION,
+        candidate: candidate.to_owned(),
+        base: stage.base.clone(),
+        authority: if stage.has_remote_authority {
+            "origin"
+        } else {
+            "local"
+        }
+        .to_owned(),
+        fenced_origin_sha256: store
+            .remote_fence
+            .as_ref()
+            .map(|fence| origin_digest(&fence.origin)),
+    }
+}
+
 fn persist_indeterminate(
     event_store: &GitEventStore,
     candidate: &str,
@@ -816,20 +1089,15 @@ fn persist_indeterminate(
         GitEventStoreOpenError::Publication(failure) => failure,
         error => PublicationFailure::from_git_error(PublicationPhase::Reconcile, &error),
     };
-    if let Err(error) = persist_pending(
-        &event_store.pending_publication_path(),
-        &PendingPublication {
-            version: PENDING_VERSION,
-            candidate: candidate.to_owned(),
-            base: stage.base.clone(),
-            authority: if stage.has_remote_authority {
-                "origin"
-            } else {
-                "local"
-            }
-            .to_owned(),
-        },
-    ) {
+    let persisted = if event_store.remote_fence.is_none() {
+        persist_pending(
+            &event_store.pending_publication_path(),
+            &pending_for(event_store, candidate, stage),
+        )
+    } else {
+        Ok(())
+    };
+    if let Err(error) = persisted {
         return record_append_failure(append_failure, error.into());
     }
     // The pending receipt owns recovery even if the diagnostic marker fails.
@@ -1117,6 +1385,59 @@ fn publish_remote(
     Err(GitEventStoreOpenError::Publication(failure))
 }
 
+fn publish_fenced_remote(
+    repository: &Path,
+    candidate: &str,
+    fence: &RemoteTiberFence,
+) -> Result<Publication, GitEventStoreOpenError> {
+    if fence.require_origin(repository).is_err() {
+        return Ok(Publication::Conflict);
+    }
+    let head = REMOTE_HEAD;
+    let refspec = format!("{candidate}:{head}");
+    let push = git(
+        repository,
+        [
+            "push",
+            "--porcelain",
+            "--no-follow-tags",
+            "--recurse-submodules=no",
+            &format!("--force-with-lease={head}:{}", fence.revision),
+            "--",
+            "origin",
+            &refspec,
+        ],
+    );
+    let remote = fence
+        .confirm_head(repository)
+        .map_err(|error| publication_error(PublicationPhase::ConfirmRemote, &error))?;
+    if contains_candidate(repository, Some(&remote), candidate)
+        .map_err(|error| publication_error(PublicationPhase::ConfirmRemote, &error))?
+    {
+        return Ok(Publication::Confirmed);
+    }
+    let stale_lease = format!("!\t{refspec}\t[rejected] (stale info)");
+    if push.as_ref().is_ok_and(|output| {
+        !output.status.success()
+            && String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line == stale_lease)
+    }) {
+        return Ok(Publication::Conflict);
+    }
+    // Hold other indeterminate responses for explicit reconciliation.
+    let failure = match push {
+        Ok(output) if !output.status.success() => {
+            PublicationFailure::new(PublicationPhase::Push, push_failure_cause(&output))
+        }
+        Ok(_) => {
+            PublicationFailure::new(PublicationPhase::ConfirmRemote, PublicationCause::Unknown)
+        }
+        Err(error) => PublicationFailure::from_git_error(PublicationPhase::Push, &error),
+    };
+    Err(GitEventStoreOpenError::Publication(failure))
+}
+
 fn push_failure_cause(output: &Output) -> PublicationCause {
     let stderr = String::from_utf8_lossy(&output.stderr);
     if String::from_utf8_lossy(&output.stdout).lines().any(|line| {
@@ -1185,7 +1506,16 @@ fn contains_candidate(
     let Some(head) = head else {
         return Ok(false);
     };
-    let output = git(repository, ["merge-base", "--is-ancestor", candidate, head])?;
+    let output = git(
+        repository,
+        [
+            "--no-replace-objects",
+            "merge-base",
+            "--is-ancestor",
+            candidate,
+            head,
+        ],
+    )?;
     match output.status.code() {
         Some(0) => Ok(true),
         Some(1) => Ok(false),
@@ -1206,13 +1536,18 @@ fn resolve_optional_ref(
 }
 
 fn persist_pending(path: &Path, pending: &PendingPublication) -> Result<(), std::io::Error> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let temporary = path.with_extension("tmp");
+    let parent = path
+        .parent()
+        .ok_or_else(|| std::io::Error::other("pending publication path has no parent"))?;
+    fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
     let encoded = serde_json::to_vec(pending).map_err(std::io::Error::other)?;
-    fs::write(&temporary, encoded)?;
-    fs::rename(temporary, path)
+    temporary.write_all(&encoded)?;
+    temporary.as_file().sync_all()?;
+    temporary
+        .persist_noclobber(path)
+        .map_err(|error| error.error)?;
+    fs::File::open(parent)?.sync_all()
 }
 
 fn read_pending(path: &Path) -> Result<PendingPublication, GitEventStoreOpenError> {
@@ -1560,6 +1895,232 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delivery_snapshot_pins_the_remote_and_never_clears_a_hold() {
+        let _serial = TEST_SERIAL.lock().await;
+        let directory = TempDir::new().unwrap();
+        let repository = directory.path().join("repository");
+        let remote = directory.path().join("remote");
+        require_git(directory.path(), &["init", repository.to_str().unwrap()]);
+        require_git(
+            directory.path(),
+            &["init", "--bare", remote.to_str().unwrap()],
+        );
+        let origin = remote.to_str().unwrap();
+        assert!(matches!(
+            RemoteTiberSnapshot::open(&repository, origin),
+            Err(GitEventStoreOpenError::MissingRemoteRevision)
+        ));
+        require_git(&repository, &["remote", "add", "origin", origin]);
+        assert!(matches!(
+            RemoteTiberSnapshot::open(&repository, origin),
+            Err(GitEventStoreOpenError::MissingRemoteRevision)
+        ));
+        let store = GitEventStore::open(&repository).unwrap();
+        let first = StreamId::try_new("tiber:task:first").unwrap();
+        store.append_events(writes(&first)).await.unwrap();
+        assert!(matches!(
+            RemoteTiberSnapshot::open(&repository, "wrong-origin"),
+            Err(GitEventStoreOpenError::MissingRemoteRevision)
+        ));
+        let pinned = RemoteTiberSnapshot::open(&repository, origin).unwrap();
+        let second = StreamId::try_new("tiber:task:second").unwrap();
+        store.append_events(writes(&second)).await.unwrap();
+        let refreshed = RemoteTiberSnapshot::open(&repository, origin).unwrap();
+        assert_ne!(pinned.revision, refreshed.revision);
+        let page = EventPage::first(eventcore_types::BatchSize::new(1));
+        let first_page = pinned
+            .read_events::<TestEvent>(EventFilter::all(), page)
+            .await
+            .unwrap();
+        assert_eq!(first_page[0].0.stream_id, first);
+        let next = page.next(first_page[0].1);
+        assert!(pinned
+            .read_events::<TestEvent>(EventFilter::all(), next)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            refreshed
+                .read_events::<TestEvent>(EventFilter::all(), next)
+                .await
+                .unwrap()[0]
+                .0
+                .stream_id,
+            second
+        );
+        for marker in [
+            store.pending_publication_path(),
+            store.publication_blocker_path(),
+        ] {
+            fs::write(&marker, "fixture hold").unwrap();
+            assert!(matches!(
+                RemoteTiberSnapshot::open(&repository, origin),
+                Err(GitEventStoreOpenError::ReadPublicationHold)
+            ));
+            assert_eq!(fs::read_to_string(&marker).unwrap(), "fixture hold");
+            fs::remove_file(marker).unwrap();
+        }
+        assert_eq!(
+            require_git(&remote, &["rev-parse", "refs/heads/tiber"]),
+            refreshed.revision
+        );
+    }
+
+    #[tokio::test]
+    async fn fenced_stale_lease_clears_the_pending_candidate_without_rebasing() {
+        let _serial = TEST_SERIAL.lock().await;
+        let (directory, repository, origin, base) = fenced_test_repositories().await;
+        let origin_url = origin.to_str().unwrap();
+        let alternate = directory.path().join("alternate.git");
+        let alternate_url = alternate.to_str().unwrap();
+        require_git(directory.path(), &["init", "--bare", alternate_url]);
+        require_git(
+            &repository,
+            &["push", alternate_url, &format!("{base}:{REMOTE_HEAD}")],
+        );
+        require_git(
+            &repository,
+            &["config", "remote.origin.pushurl", origin_url],
+        );
+        require_git(
+            &repository,
+            &[
+                "config",
+                &format!("url.{alternate_url}.pushInsteadOf"),
+                origin_url,
+            ],
+        );
+        let winner = commit_same_tree(&repository, &base, "competing advance");
+        let hook_winner = winner.clone();
+        let hook_repository = repository.clone();
+        BEFORE_INITIAL_PUBLISH_HOOK.lock().unwrap().insert(
+            repository.clone(),
+            Box::new(move || {
+                require_git(
+                    &hook_repository,
+                    &["push", "origin", &format!("{hook_winner}:{REMOTE_HEAD}")],
+                );
+            }),
+        );
+        let fenced = GitEventStore::open_fenced_tiber(&repository, origin_url, &base).unwrap();
+        let losing = StreamId::try_new("tiber:task:fenced-losing").unwrap();
+        assert!(fenced.append_events(writes(&losing)).await.is_err());
+        assert!(matches!(
+            fenced.take_append_failure().await,
+            Some(GitEventStoreOpenError::RemoteFenceChanged)
+        ));
+        assert!(!fenced.pending_publication_path().exists());
+        assert_eq!(require_git(&origin, &["rev-parse", REMOTE_HEAD]), winner);
+        assert_eq!(require_git(&alternate, &["rev-parse", REMOTE_HEAD]), base);
+    }
+
+    #[tokio::test]
+    async fn fenced_sync_clears_only_reconciled_candidates() {
+        let _serial = TEST_SERIAL.lock().await;
+        let (_directory, repository, origin, base) = fenced_test_repositories().await;
+        let origin_url = origin.to_str().unwrap();
+        let fenced = GitEventStore::open_fenced_tiber(&repository, origin_url, &base).unwrap();
+        let marker = fenced.pending_publication_path();
+        let abandoned = commit_same_tree(&repository, &base, "interrupted candidate");
+        let winner = commit_same_tree(&repository, &base, "competing advance");
+        let unrelated = require_git(
+            &repository,
+            &[
+                "commit-tree",
+                &format!("{base}^{{tree}}"),
+                "-m",
+                "unrelated history",
+            ],
+        );
+        let pending = |candidate: &str, base: &str| PendingPublication {
+            version: PENDING_VERSION,
+            candidate: candidate.into(),
+            base: Some(base.into()),
+            authority: "origin".into(),
+            fenced_origin_sha256: Some(origin_digest(origin_url)),
+        };
+
+        persist_pending(&marker, &pending(&abandoned, &base)).unwrap();
+        assert!(synchronize_repository(&repository).is_err());
+        assert!(marker.exists());
+
+        require_git(
+            &repository,
+            &["push", origin_url, &format!("+{unrelated}:{REMOTE_HEAD}")],
+        );
+        assert!(synchronize_repository(&repository).is_err());
+        assert!(marker.exists());
+
+        require_git(
+            &repository,
+            &["push", origin_url, &format!("+{winner}:{REMOTE_HEAD}")],
+        );
+        assert_eq!(
+            synchronize_repository(&repository).unwrap(),
+            SynchronizeOutcome::DiscardedUnpublished
+        );
+        assert!(!marker.exists());
+        assert!(!fenced.publication_blocker_path().exists());
+        assert_eq!(require_git(&origin, &["rev-parse", REMOTE_HEAD]), winner);
+
+        let published = commit_same_tree(&repository, &winner, "published candidate");
+        persist_pending(&marker, &pending(&published, &winner)).unwrap();
+        let later = commit_same_tree(&repository, &published, "subsequent advance");
+        require_git(
+            &repository,
+            &["push", origin_url, &format!("{later}:{REMOTE_HEAD}")],
+        );
+        assert_eq!(
+            synchronize_repository(&repository).unwrap(),
+            SynchronizeOutcome::PublishedPending
+        );
+        assert!(!marker.exists());
+        assert_eq!(require_git(&origin, &["rev-parse", REMOTE_HEAD]), later);
+    }
+
+    async fn fenced_test_repositories() -> (TempDir, PathBuf, PathBuf, String) {
+        let directory = TempDir::new().unwrap();
+        let repository = directory.path().join("repository");
+        let origin = directory.path().join("origin.git");
+        require_git(
+            directory.path(),
+            &["init", "--bare", origin.to_str().unwrap()],
+        );
+        require_git(directory.path(), &["init", repository.to_str().unwrap()]);
+        require_git(&repository, &["config", "user.name", "Tiber Test"]);
+        require_git(
+            &repository,
+            &["config", "user.email", "tiber@example.invalid"],
+        );
+        require_git(
+            &repository,
+            &["remote", "add", "origin", origin.to_str().unwrap()],
+        );
+        let stream = StreamId::try_new("tiber:task:fenced-base").unwrap();
+        GitEventStore::open(&repository)
+            .unwrap()
+            .append_events(writes(&stream))
+            .await
+            .unwrap();
+        let base = require_git(&origin, &["rev-parse", REMOTE_HEAD]);
+        (directory, repository, origin, base)
+    }
+
+    fn commit_same_tree(repository: &Path, parent: &str, message: &str) -> String {
+        require_git(
+            repository,
+            &[
+                "commit-tree",
+                &format!("{parent}^{{tree}}"),
+                "-p",
+                parent,
+                "-m",
+                message,
+            ],
+        )
+    }
+
+    #[tokio::test]
     async fn event_transactions_use_the_repository_git_identity() {
         let _serial = TEST_SERIAL.lock().await;
         let directory = TempDir::new().unwrap();
@@ -1845,6 +2406,7 @@ mod tests {
                 candidate,
                 base: Some(authority.clone()),
                 authority: "local".to_owned(),
+                fenced_origin_sha256: None,
             },
         )
         .unwrap();

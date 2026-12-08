@@ -88,13 +88,16 @@ evals:
     exit "$share_status"
 
 # Shell / plugin-script tests (CI gate).
-bats:
+bats: terminal-review-tests
     scripts/evals/ensure-node-deps.sh
     bats $(find plugins scripts -name '*.bats' | sort)
 
 # Separate CI runners keep the two measured slow suites off the same critical path.
-bats-checkpoints:
+bats-checkpoints: terminal-review-tests
     bats --timing scripts/tests/checkpoint-transitions.bats
+
+terminal-review-tests:
+    node --test scripts/tests/github-terminal-review.test.mjs scripts/tests/pi-reviewer-process.test.mjs scripts/tests/pi-terminal-review-request.test.mjs scripts/tests/terminal-review-scope.test.mjs scripts/tests/review-coordinator-client.test.mjs scripts/tests/review-assignment-journal.test.mjs
 
 bats-startup:
     bats --timing scripts/tests/mcp-startup.bats

@@ -12,6 +12,11 @@ import {
   projectFeatures,
   resource,
 } from "./status.ts";
+import {
+  isReviewAction,
+  reviewActions,
+  terminalReviewCommand,
+} from "./terminal-review-command.ts";
 
 const bindingType = "development-system.checkpoint-binding/v1";
 
@@ -49,7 +54,13 @@ const extension: ExtensionFactory = (pi) => {
       resource(`../skills/${name}/SKILL.md`),
     );
     if (ctx.isProjectTrusted())
-      skillPaths.push(resource("./checkpoint-status/SKILL.md"));
+      skillPaths.push(
+        resource("./checkpoint-status/SKILL.md"),
+        resource("../skills/delivery/SKILL.md"),
+        resource(
+          "../components/development-discipline/skills/ci-failure-follow-up/SKILL.md",
+        ),
+      );
     return { skillPaths };
   });
 
@@ -103,11 +114,101 @@ const extension: ExtensionFactory = (pi) => {
     if (ctx.hasUI) ctx.ui.notify(await report(ctx), "info");
   });
 
+  let activeReview: AbortController | undefined;
+  pi.on("session_shutdown", () => activeReview?.abort());
+
+  async function operate(
+    ctx: ExtensionContext,
+    action: string | undefined,
+    file: string | undefined,
+    fromTool = false,
+    signal?: AbortSignal,
+  ) {
+    const id = binding(ctx);
+    if (!isReviewAction(action) || !file?.startsWith("/") || !id)
+      return {
+        ok: false,
+        message:
+          "Bind a checkpoint and supply a valid action and absolute operator request path.",
+      };
+    if (activeReview)
+      return {
+        ok: false,
+        message:
+          "A terminal review operation is already running in this session.",
+      };
+    const controller = new AbortController();
+    activeReview = controller;
+    try {
+      return await terminalReviewCommand(ctx, {
+        action,
+        file,
+        id,
+        fromTool,
+        signal: signal
+          ? AbortSignal.any([signal, controller.signal])
+          : controller.signal,
+        stillBound: () => binding(ctx) === id,
+      });
+    } finally {
+      activeReview = undefined;
+    }
+  }
+
+  pi.registerTool({
+    name: "development_system_delivery",
+    label: "Development System delivery",
+    description:
+      "Run one guarded delivery action for the operator-bound checkpoint using the operator-provided private request file. An interactive confirmation is still required. Follow the delivery skill; stop on a hold or declined confirmation.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: reviewActions },
+        file: {
+          type: "string",
+          description:
+            "Absolute path to the operator's private request file. Do not create or change that file.",
+        },
+      },
+      required: ["action", "file"],
+      additionalProperties: false,
+    },
+    async execute(_id, params: unknown, signal, _update, ctx) {
+      const fields = params as { action?: unknown; file?: unknown } | null;
+      const action =
+        typeof fields?.action === "string" ? fields.action : undefined;
+      const file = typeof fields?.file === "string" ? fields.file : undefined;
+      const result = await operate(ctx, action, file, true, signal);
+      return {
+        content: [{ type: "text", text: result.message }],
+        details: { action, ok: result.ok },
+        isError: !result.ok,
+      };
+    },
+  });
+
+  pi.registerCommand("development-system-review", {
+    description:
+      "Review or deliver a bound checkpoint (review | finalize | ready | arm | squash | verify | close <absolute-request-file>)",
+    handler: async (args, ctx) => {
+      const match = /^(\S+)\s+(\/[^\r\n]+)$/u.exec(args.trim());
+      const result = await operate(ctx, match?.[1], match?.[2]);
+      ctx.ui.notify(result.message, result.ok ? "info" : "warning");
+    },
+  });
+
   pi.registerCommand("development-system", {
     description:
       "Experimental diagnostics or explicit checkpoint binding (doctor | bind <id> | unbind)",
     handler: async (args, ctx) => {
       const [command, id, extra] = args.trim().split(/\s+/u);
+      if (activeReview && (command === "bind" || command === "unbind")) {
+        ctx.ui.notify(
+          "Checkpoint binding cannot change during terminal review.",
+          "warning",
+        );
+        return;
+      }
       if (command === "bind" && id && !extra && CHECKPOINT_ID.test(id)) {
         pi.appendEntry(bindingType, id);
         if (

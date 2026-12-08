@@ -2601,6 +2601,14 @@ struct TiberProjection {
     ci_recovery: Option<CiRecoveryState>,
 }
 
+impl TiberProjection {
+    fn ci_recovery_hold(&self) -> bool {
+        self.ci_recovery
+            .as_ref()
+            .is_some_and(|state| !state.state.hold_released())
+    }
+}
+
 fn stream_id(value: impl Into<String>) -> Result<StreamId, Error> {
     StreamId::try_new(value.into())
         .map_err(|error| Error::Parse(format!("event_stream_invalid source={error}")))
@@ -2712,27 +2720,171 @@ fn eventcore_command_error(error: eventcore::CommandError) -> Error {
 
 fn load_tiber_projection(root: &Path) -> Result<TiberProjection, Error> {
     let store = GitEventStore::open(root).map_err(event_store_error)?;
-    run_async(async move {
-        let mut projection = TiberProjection::default();
-        let mut page = EventPage::first(BatchSize::new(1024));
-        loop {
-            let events = store
-                .read_events::<TiberEvent>(EventFilter::all(), page)
-                .await
-                .map_err(event_store_error)?;
-            if events.is_empty() {
-                break;
-            }
-            for (event, _) in &events {
-                apply_tiber_event(&mut projection, event)?;
-            }
-            page = page.next(events.last().expect("nonempty page").1);
-            if events.len() < 1024 {
-                break;
-            }
+    run_async(project_tiber_events(store))
+}
+
+async fn project_tiber_events(
+    store: impl EventReader<Error = EventStoreError>,
+) -> Result<TiberProjection, Error> {
+    let mut projection = TiberProjection::default();
+    let mut page = EventPage::first(BatchSize::new(1024));
+    loop {
+        let events = store
+            .read_events::<TiberEvent>(EventFilter::all(), page)
+            .await
+            .map_err(event_store_error)?;
+        if events.is_empty() {
+            break;
         }
-        Ok(projection)
+        for (event, _) in &events {
+            apply_tiber_event(&mut projection, event)?;
+        }
+        page = page.next(events.last().expect("nonempty page").1);
+        if events.len() < 1024 {
+            break;
+        }
+    }
+    Ok(projection)
+}
+
+/// Delivery preflight evidence from a single observed revision of origin/tiber.
+#[derive(Debug, serde::Serialize)]
+pub struct DeliveryTaskSnapshot {
+    pub revision: String,
+    pub stem: String,
+    pub status: String,
+    pub pr_url: Option<String>,
+    pub ci_recovery_hold: bool,
+    pub minimum_clean_reviews: usize,
+    pub completion: Option<FinalReviewCompletionSnapshot>,
+}
+
+/// A requested receipt and task state observed in the same pinned board revision.
+#[derive(Debug, serde::Serialize)]
+pub struct DeliveryReviewSnapshot {
+    pub task: DeliveryTaskSnapshot,
+    pub receipt: Option<FinalReviewRecord>,
+    pub in_current_clean_streak: bool,
+}
+
+fn delivery_projection(
+    root: &Path,
+    expected_origin: &str,
+) -> Result<(String, TiberProjection), Error> {
+    use git_event_store::{GitEventStoreOpenError, RemoteTiberSnapshot};
+    let store = RemoteTiberSnapshot::open(root, expected_origin).map_err(|error| match error {
+        GitEventStoreOpenError::ReadPublicationHold => Error::Parse(
+            "tiber_delivery_publication_hold action=explicit_tiber_sync_required".into(),
+        ),
+        GitEventStoreOpenError::MissingRemoteRevision => {
+            Error::Parse("tiber_delivery_remote_revision_missing".into())
+        }
+        error => event_store_error(error),
+    })?;
+    let revision = store.revision.clone();
+    Ok((revision, run_async(project_tiber_events(store))?))
+}
+
+fn delivery_task_snapshot(
+    root: &Path,
+    revision: String,
+    task: &Task,
+    projection: &TiberProjection,
+) -> Result<DeliveryTaskSnapshot, Error> {
+    let policy = GitRepository::discover_from(Some(root))?.project_config_for_lifecycle_gate()?;
+    Ok(DeliveryTaskSnapshot {
+        revision,
+        stem: task.stem.clone(),
+        status: task.status.clone(),
+        pr_url: task.pr_mr_url.clone(),
+        ci_recovery_hold: projection.ci_recovery_hold(),
+        minimum_clean_reviews: policy.final_review.minimum_clean_reviews,
+        completion: task.final_review.completion_snapshot.clone(),
     })
+}
+
+/// Read the linked task and recovery hold together without publishing pending writes.
+pub fn delivery_task_snapshot_at(
+    root: &Path,
+    task_ref: &str,
+    expected_origin: &str,
+) -> Result<DeliveryTaskSnapshot, Error> {
+    let (revision, projection) = delivery_projection(root, expected_origin)?;
+    let stem = resolve_task_stem_from_projection(&projection, task_ref)?;
+    delivery_task_snapshot(root, revision, &projection.tasks[&stem], &projection)
+}
+
+/// Verify the selected recovery action and current CLI owner against one pinned
+/// remote board revision. This does not reserve an epoch or update a source ref.
+pub fn assert_delivery_ci_repair_at(
+    root: &Path,
+    expected_origin: &str,
+    revision: &str,
+    incident_id: &str,
+    epoch: u64,
+    failed_sha: &str,
+    git_ref: &str,
+) -> Result<String, Error> {
+    let (observed, projection) = delivery_projection(root, expected_origin)?;
+    let denied = || Error::Parse("tiber_delivery_ci_repair_not_authorized".into());
+    let state = projection.ci_recovery.ok_or_else(denied)?;
+    if observed != revision
+        || state.incident_id != incident_id
+        || state.epoch != epoch
+        || state.owner != ci_recovery_participant()?
+        || state.lease_expires_at <= unix_timestamp()?
+        || state.state != CiRecoveryPhase::ActionSelected
+        || !state
+            .next_action
+            .is_some_and(|action| action.kind == CiRecoveryActionKind::Repair)
+        || !state
+            .diagnosis
+            .is_some_and(|diagnosis| diagnosis.classification == CiRecoveryClassification::Caused)
+        || state.trigger.failed_sha != failed_sha
+        || state.trigger.git_ref != git_ref
+    {
+        return Err(denied());
+    }
+    Ok(state.trigger.run_id)
+}
+
+/// Read a single requested typed receipt after a write whose outcome may be unknown.
+/// Callers must compare the receipt's exact scope and evidence before relying on it.
+pub fn delivery_review_snapshot_at(
+    root: &Path,
+    task_ref: &str,
+    expected_origin: &str,
+    review_id: &str,
+) -> Result<DeliveryReviewSnapshot, Error> {
+    let (revision, projection) = delivery_projection(root, expected_origin)?;
+    let stem = resolve_task_stem_from_projection(&projection, task_ref)?;
+    let task = &projection.tasks[&stem];
+    let receipt = delivery_review_receipt(&task.final_review.reviews, review_id)?;
+    let in_current_clean_streak = receipt.is_some_and(|record| {
+        task.final_review
+            .clean_reviews
+            .iter()
+            .any(|clean| clean == record)
+    });
+    Ok(DeliveryReviewSnapshot {
+        task: delivery_task_snapshot(root, revision, task, &projection)?,
+        receipt: receipt.cloned(),
+        in_current_clean_streak,
+    })
+}
+
+fn delivery_review_receipt<'a>(
+    records: &'a [FinalReviewRecord],
+    review_id: &str,
+) -> Result<Option<&'a FinalReviewRecord>, Error> {
+    let mut matches = records
+        .iter()
+        .filter(|record| record.review_id == review_id);
+    let first = matches.next();
+    if matches.any(|record| Some(record) != first) {
+        return Err(Error::Parse("tiber_final_review_id_conflict".into()));
+    }
+    Ok(first)
 }
 
 fn task_mut<'a>(projection: &'a mut TiberProjection, stem: &str) -> Result<&'a mut Task, Error> {
@@ -5065,23 +5217,96 @@ fn execute_update_task(root: &Path, task_ref: &str, update: TaskUpdate<'_>) -> R
     let _lock = repository.acquire_lock()?;
     ensure_tiber_repository_initialized(root)?;
     let projection = load_tiber_projection(root)?;
+    let intent = UpdateTaskIntent {
+        stem: resolve_task_stem_from_projection(&projection, task_ref)?,
+        title: title.map(|value| value.as_str().to_string()),
+        tags: update.tags,
+        summary,
+        context,
+        pr_mr_url: update.pr_mr_url.map(nonempty_option),
+        pr_mr_status: update.pr_mr_status.map(nonempty_option),
+    };
+    let store = GitEventStore::open(root).map_err(event_store_error)?;
+    execute_task_update(store, intent)
+}
+
+/// Link the exact ready PR observed by the delivery coordinator without
+/// overwriting a competing link or rebasing on a changed Tiber board.
+pub fn link_delivery_pull_at(
+    root: &Path,
+    origin: &str,
+    revision: &str,
+    task_stem: &str,
+    pr_url: &str,
+) -> Result<(), Error> {
+    if !valid_delivery_pull_url(pr_url) {
+        return Err(Error::Parse("tiber_delivery_pull_url_invalid".into()));
+    }
+    let repository = GitRepository::at(root);
+    let _lock = repository.acquire_lock()?;
+    let (observed_revision, projection) = delivery_projection(root, origin)?;
+    let task = projection
+        .tasks
+        .get(task_stem)
+        .ok_or_else(|| Error::Parse("tiber_delivery_link_task_missing".into()))?;
+    if observed_revision != revision
+        || task.status != "in-progress"
+        || projection.ci_recovery_hold()
+    {
+        return Err(Error::Parse("tiber_delivery_link_fence_changed".into()));
+    }
+    match (task.pr_mr_url.as_deref(), task.pr_mr_status.as_deref()) {
+        (Some(existing), Some("open")) if existing == pr_url => return Ok(()),
+        (None, None) => {}
+        _ => return Err(Error::Parse("tiber_delivery_link_conflict".into())),
+    }
+    let store =
+        GitEventStore::open_fenced_tiber(root, origin, revision).map_err(event_store_error)?;
+    execute_task_update(
+        store,
+        UpdateTaskIntent {
+            stem: task_stem.to_owned(),
+            title: None,
+            tags: None,
+            summary: None,
+            context: None,
+            pr_mr_url: Some(Some(pr_url.to_owned())),
+            pr_mr_status: Some(Some("open".to_owned())),
+        },
+    )
+}
+
+fn valid_delivery_pull_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://github.com/") else {
+        return false;
+    };
+    let Some((repository, number)) = rest.split_once("/pull/") else {
+        return false;
+    };
+    let Some((owner, repo)) = repository.split_once('/') else {
+        return false;
+    };
+    [owner, repo].into_iter().all(|segment| {
+        !segment.is_empty()
+            && segment != "."
+            && segment != ".."
+            && segment
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte))
+    }) && !number.starts_with('0')
+        && number.bytes().all(|byte| byte.is_ascii_digit())
+        && number.parse::<u64>().is_ok()
+}
+
+fn execute_task_update(store: GitEventStore, intent: UpdateTaskIntent) -> Result<(), Error> {
     let request = UpdateTaskRequest::model_builder()
         .board(TiberBoardStream(stream_id(BOARD_STREAM)?))
-        .intent(UpdateTaskIntent {
-            stem: resolve_task_stem_from_projection(&projection, task_ref)?,
-            title: title.map(|value| value.as_str().to_string()),
-            tags: update.tags,
-            summary,
-            context,
-            pr_mr_url: update.pr_mr_url.map(nonempty_option),
-            pr_mr_status: update.pr_mr_status.map(nonempty_option),
-        })
+        .intent(intent)
         .build();
     let command = UpdateTask::model_builder()
         .board(UpdateTaskRequestToBoard::apply(request.as_ref()))
         .intent(UpdateTaskRequestToIntent::apply(request.as_ref()))
         .build();
-    let store = GitEventStore::open(root).map_err(event_store_error)?;
     match execute_tiber_command(store, command)? {
         Ok(_) => Ok(()),
         Err(eventcore::CommandError::ConcurrencyError(_))
@@ -5538,7 +5763,7 @@ AddTaskNoteRequest.board => AddTaskNote.board using clone; }
 mapping! { AddTaskNoteRequestToIntent:
 AddTaskNoteRequest.intent => AddTaskNote.intent using clone; }
 
-#[derive(ModelState)]
+#[derive(Default, ModelState)]
 struct AddTaskNoteState {
     #[model(default)]
     board_order: Vec<String>,
@@ -7022,14 +7247,45 @@ RecordFinalReviewRequest.board => RecordFinalReview.board using clone; }
 mapping! { RecordFinalReviewRequestToIntent:
 RecordFinalReviewRequest.intent => RecordFinalReview.intent using clone; }
 
+#[derive(ModelState)]
+struct RecordFinalReviewState {
+    #[model(default)]
+    membership: AddTaskNoteState,
+    #[model(default)]
+    recorded: bool,
+    #[model(default)]
+    conflicting: bool,
+}
+
+fn review_append_required(
+    intent: &RecordFinalReviewIntent,
+    membership: &AddTaskNoteState,
+    recorded: &bool,
+    conflicting: &bool,
+) -> Result<bool, eventcore::CommandError> {
+    if !membership.task_stems.contains(&intent.stem) {
+        return Err("tiber_final_review_task_missing".into());
+    }
+    if *conflicting {
+        return Err("tiber_final_review_id_conflict".into());
+    }
+    Ok(!*recorded)
+}
+
+#[derive(ModelOutput)]
+struct RecordFinalReviewOutput {
+    required: Result<bool, eventcore::CommandError>,
+}
+
+mapping! { RecordFinalReviewStateToDecision:
+    (RecordFinalReview.intent, RecordFinalReviewState.membership, RecordFinalReviewState.recorded, RecordFinalReviewState.conflicting) => RecordFinalReviewOutput.required
+    using review_append_required;
+}
+
 fn recorded_final_review_fact(
     board: &TiberBoardStream,
     intent: &RecordFinalReviewIntent,
-    _: &[String],
-    _: &BTreeSet<String>,
-    task_stems: &BTreeSet<String>,
 ) -> TaskFinalReviewRecordedEvent {
-    debug_assert!(task_stems.contains(&intent.stem));
     TaskFinalReviewRecordedEvent {
         stream_id: eventcore::model::StreamIdentity::as_stream_id(board).clone(),
         stem: intent.stem.clone(),
@@ -7038,30 +7294,39 @@ fn recorded_final_review_fact(
 }
 
 mapping! { RecordFinalReviewToFact:
-    (RecordFinalReview.board, RecordFinalReview.intent, AddTaskNoteState.board_order, AddTaskNoteState.board_task_stems, AddTaskNoteState.task_stems) => TiberEvent.TaskFinalReviewRecorded
+    (RecordFinalReview.board, RecordFinalReview.intent) => TiberEvent.TaskFinalReviewRecorded
     using recorded_final_review_fact;
 }
 
 impl ModelCommandLogic for RecordFinalReview {
     type Event = TiberEvent;
-    type State = AddTaskNoteState;
+    type State = RecordFinalReviewState;
 
     fn evolve(&self, state: Modeled<Self::State>, event: &Self::Event) -> Modeled<Self::State> {
         let mut state = state.into_inner();
+        let membership = &mut state.membership;
         match event {
             TiberEvent::TaskCreated(TaskCreatedEvent { stream_id, task }) => {
-                state.task_stems.insert(task.stem.clone());
+                membership.task_stems.insert(task.stem.clone());
                 if stream_id.as_ref() == BOARD_STREAM {
-                    state.board_task_stems.insert(task.stem.clone());
+                    membership.board_task_stems.insert(task.stem.clone());
                 }
             }
             TiberEvent::LegacyTaskRemoved(TaskStemEvent { stem, .. }) => {
-                state.task_stems.remove(stem);
-                state.board_task_stems.remove(stem);
+                membership.task_stems.remove(stem);
+                membership.board_task_stems.remove(stem);
             }
             TiberEvent::TaskPriorityChanged(TaskOrderEvent { order, .. })
             | TiberEvent::BoardReordered(TaskOrderEvent { order, .. }) => {
-                state.board_order.clone_from(order);
+                membership.board_order.clone_from(order);
+            }
+            TiberEvent::TaskFinalReviewRecorded(TaskFinalReviewRecordedEvent {
+                stem,
+                review,
+                ..
+            }) if *stem == self.intent.stem && review.review_id == self.intent.review.review_id => {
+                state.recorded = true;
+                state.conflicting |= *review != self.intent.review;
             }
             _ => {}
         }
@@ -7069,11 +7334,11 @@ impl ModelCommandLogic for RecordFinalReview {
     }
 
     fn discover_related_streams(&self, state: &Modeled<Self::State>) -> Vec<StreamId> {
-        state
-            .as_ref()
+        let membership = &state.as_ref().membership;
+        membership
             .board_order
             .iter()
-            .filter(|stem| !state.as_ref().board_task_stems.contains(*stem))
+            .filter(|stem| !membership.board_task_stems.contains(*stem))
             .filter_map(|stem| stream_id(format!("tiber:task:{stem}")).ok())
             .collect()
     }
@@ -7082,19 +7347,29 @@ impl ModelCommandLogic for RecordFinalReview {
         &self,
         state: Modeled<Self::State>,
     ) -> Result<ModeledEvents<Self::Event>, eventcore::CommandError> {
-        if !state.as_ref().task_stems.contains(&self.intent.stem) {
-            return Err("tiber_final_review_task_missing".into());
+        let state = state.as_ref();
+        let output = RecordFinalReviewOutput::model_builder()
+            .required(RecordFinalReviewStateToDecision::apply((
+                self, state, state, state,
+            )))
+            .build();
+        if !output.into_inner().required? {
+            return Ok(ModeledEvents::none("exact final review already recorded"));
         }
         Ok(ModeledEvents::one(
             TiberEvent::model_variant_taskfinalreviewrecorded(RecordFinalReviewToFact::apply((
-                self,
-                self,
-                state.as_ref(),
-                state.as_ref(),
-                state.as_ref(),
+                self, self,
             ))),
         ))
     }
+}
+
+/// Exact board observation required by a delivery review publisher.
+pub struct ReviewPublicationFence<'a> {
+    pub origin: &'a str,
+    pub revision: &'a str,
+    pub task_stem: &'a str,
+    pub pr_url: &'a str,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7112,6 +7387,7 @@ fn execute_record_final_review(
     source_fingerprint: &str,
     verification_scope: &[String],
     verification_fingerprint: &str,
+    fence: Option<ReviewPublicationFence<'_>>,
 ) -> Result<(), Error> {
     let outcome = FinalReviewOutcome::parse(outcome).ok_or_else(|| {
         Error::Usage("tiber.final_review_outcome_invalid expected=clean,finding".into())
@@ -7139,8 +7415,30 @@ fn execute_record_final_review(
     })?;
     let repository = GitRepository::at(root);
     let _lock = repository.acquire_lock()?;
-    ensure_tiber_repository_initialized(root)?;
-    let projection = load_tiber_projection(root)?;
+    let (projection, store) = if let Some(fence) = fence {
+        let (revision, projection) = delivery_projection(root, fence.origin)?;
+        let task = projection
+            .tasks
+            .get(fence.task_stem)
+            .ok_or_else(|| Error::Parse("tiber_review_fence_task_missing".into()))?;
+        if task_ref != fence.task_stem
+            || revision != fence.revision
+            || task.status != "in-progress"
+            || task.pr_mr_url.as_deref() != Some(fence.pr_url)
+            || projection.ci_recovery_hold()
+        {
+            return Err(Error::Parse("tiber_review_fence_changed".into()));
+        }
+        let store = GitEventStore::open_fenced_tiber(root, fence.origin, fence.revision)
+            .map_err(event_store_error)?;
+        (projection, store)
+    } else {
+        ensure_tiber_repository_initialized(root)?;
+        (
+            load_tiber_projection(root)?,
+            GitEventStore::open(root).map_err(event_store_error)?,
+        )
+    };
     let mut requested_scope = scope.to_vec();
     requested_scope.sort();
     requested_scope.dedup();
@@ -7211,7 +7509,6 @@ fn execute_record_final_review(
         .board(RecordFinalReviewRequestToBoard::apply(request.as_ref()))
         .intent(RecordFinalReviewRequestToIntent::apply(request.as_ref()))
         .build();
-    let store = GitEventStore::open(root).map_err(event_store_error)?;
     match execute_tiber_command(store, command)? {
         Ok(_) => Ok(()),
         Err(eventcore::CommandError::ConcurrencyError(_))
@@ -7772,10 +8069,120 @@ fn execute_close_tasks_from_commit_trailers(root: &Path) -> Result<Vec<String>, 
         .collect::<Result<Vec<_>, _>>()?;
     stems.sort();
     stems.dedup();
-    let config = repository.project_config_for_lifecycle_gate()?;
+    let required = repository
+        .project_config_for_lifecycle_gate()?
+        .final_review
+        .minimum_clean_reviews;
+    let store = GitEventStore::open(root).map_err(event_store_error)?;
+    execute_trailer_closure(
+        root,
+        store,
+        &projection,
+        stems,
+        (&completion_commit_oid, &completion_tree_oid),
+        required,
+    )
+}
+
+/// Close only the linked, verified delivery task at the caller's exact observed
+/// board revision. The host separately verifies forge landing, signing and CI.
+pub fn close_delivery_task_at(
+    root: &Path,
+    fence: ReviewPublicationFence<'_>,
+    candidate: &str,
+    landed: &str,
+) -> Result<(), Error> {
+    let repository = GitRepository::at(root);
+    let _lock = repository.acquire_lock()?;
+    let (revision, projection) = delivery_projection(root, fence.origin)?;
+    let task = projection
+        .tasks
+        .get(fence.task_stem)
+        .ok_or_else(|| Error::Parse("tiber_closure_task_missing".into()))?;
+    if revision != fence.revision
+        || task.pr_mr_url.as_deref() != Some(fence.pr_url)
+        || projection.ci_recovery_hold()
+    {
+        return Err(Error::Parse("tiber_closure_fence_changed".into()));
+    }
+    let (candidate_oid, candidate_tree) = canonical_commit_snapshot(root, candidate)?;
+    let (landed_oid, landed_tree) = canonical_commit_snapshot(root, landed)?;
+    if candidate_oid != candidate
+        || landed_oid != landed
+        || candidate == landed
+        || candidate_tree != landed_tree
+    {
+        return Err(Error::Parse("tiber_closure_snapshot_changed".into()));
+    }
+    if task.status == "done"
+        && task
+            .final_review
+            .completion_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| {
+                snapshot.commit_oid == landed && snapshot.tree_oid == landed_tree
+            })
+    {
+        return Ok(());
+    }
+    if task.status != "in-progress" {
+        return Err(Error::Parse("tiber_closure_task_not_active".into()));
+    }
+    let trailers = repository.git([
+        "log",
+        "-1",
+        "--format=%(trailers:key=Closes)",
+        "--end-of-options",
+        &landed_oid,
+    ])?;
+    let contains_target = closes_trailers(&trailers).iter().any(|reference| {
+        resolve_task_stem_from_projection(&projection, reference)
+            .is_ok_and(|stem| stem == fence.task_stem)
+    });
+    if !contains_target {
+        return Err(Error::Parse("tiber_closure_trailer_missing".into()));
+    }
+    let required = repository
+        .project_config_for_lifecycle_gate()?
+        .final_review
+        .minimum_clean_reviews
+        .max(1);
+    let reviews = &task.final_review.clean_reviews;
+    if reviews.len() < required
+        || !reviews.iter().rev().take(required).all(|review| {
+            review
+                .commit_range
+                .split_once("..")
+                .is_some_and(|(_, head)| head == candidate)
+        })
+    {
+        return Err(Error::Parse(
+            "tiber_closure_review_candidate_changed".into(),
+        ));
+    }
+    let store = GitEventStore::open_fenced_tiber(root, fence.origin, fence.revision)
+        .map_err(event_store_error)?;
+    execute_trailer_closure(
+        root,
+        store,
+        &projection,
+        vec![fence.task_stem.to_owned()],
+        (&landed_oid, &landed_tree),
+        required,
+    )?;
+    Ok(())
+}
+
+fn execute_trailer_closure(
+    root: &Path,
+    store: GitEventStore,
+    projection: &TiberProjection,
+    stems: Vec<String>,
+    completion: (&str, &str),
+    required: usize,
+) -> Result<Vec<String>, Error> {
     let mut completion_snapshots = BTreeMap::new();
-    if config.final_review.minimum_clean_reviews > 0 {
-        let required = config.final_review.minimum_clean_reviews;
+    if required > 0 {
         let mut tree_fingerprint_cache = TreeFinalReviewFingerprintCache::default();
         for stem in &stems {
             let task = projection
@@ -7792,8 +8199,8 @@ fn execute_close_tasks_from_commit_trailers(root: &Path) -> Result<Vec<String>, 
                 stem.clone(),
                 completion_snapshot_for_review_at(
                     root,
-                    &completion_commit_oid,
-                    &completion_tree_oid,
+                    completion.0,
+                    completion.1,
                     latest,
                     required,
                     true,
@@ -7807,7 +8214,7 @@ fn execute_close_tasks_from_commit_trailers(root: &Path) -> Result<Vec<String>, 
         .board(TiberBoardStream(stream_id(BOARD_STREAM)?))
         .intent(CloseTasksFromCommitTrailersIntent {
             stems: stems.clone(),
-            minimum_clean_reviews: config.final_review.minimum_clean_reviews,
+            minimum_clean_reviews: required,
             expected_clean_reviews: stems
                 .iter()
                 .filter_map(|stem| {
@@ -7828,7 +8235,6 @@ fn execute_close_tasks_from_commit_trailers(root: &Path) -> Result<Vec<String>, 
             request.as_ref(),
         ))
         .build();
-    let store = GitEventStore::open(root).map_err(event_store_error)?;
     match execute_tiber_command(store, command)? {
         Ok(_) => Ok(stems),
         Err(eventcore::CommandError::BusinessRuleViolation(error)) => {
@@ -8373,9 +8779,7 @@ pub fn ci_recovery_status_at(root: impl Into<PathBuf>) -> Result<CiRecoveryStatu
 /// `false` result rather than an error; store and replay failures remain typed
 /// errors so callers cannot silently fail open.
 pub fn ci_recovery_hold_at(root: impl AsRef<Path>) -> Result<bool, Error> {
-    Ok(load_tiber_projection(root.as_ref())?
-        .ci_recovery
-        .is_some_and(|state| !state.state.hold_released()))
+    Ok(load_tiber_projection(root.as_ref())?.ci_recovery_hold())
 }
 
 pub fn assert_ci_recovery_owner(
@@ -10108,6 +10512,57 @@ pub fn record_final_review(
         source_fingerprint,
         verification_scope,
         verification_fingerprint,
+        None,
+    )
+}
+
+/// Publish an already authenticated final-review result only against the
+/// exact reconciled remote task state. This method does not authenticate a
+/// reviewer or authorize checkpoint advancement.
+#[allow(clippy::too_many_arguments)]
+pub fn record_delivery_review_at(
+    root: &Path,
+    fence: ReviewPublicationFence<'_>,
+    review_id: &str,
+    reviewer_identity: &str,
+    scope: &[String],
+    commit_range: &str,
+    outcome: &str,
+    evidence: &str,
+    timestamp: &str,
+    verification_scope: &[String],
+) -> Result<(), Error> {
+    let Some((baseline, candidate)) = commit_range.split_once("..") else {
+        return Err(Error::Usage(
+            "tiber_review_exact_commit_range_required".into(),
+        ));
+    };
+    let oid = |value: &str| {
+        matches!(value.len(), 40 | 64)
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    };
+    if !oid(baseline) || !oid(candidate) || baseline.len() != candidate.len() {
+        return Err(Error::Usage(
+            "tiber_review_exact_commit_range_required".into(),
+        ));
+    }
+    execute_record_final_review(
+        root,
+        fence.task_stem,
+        review_id,
+        reviewer_identity,
+        "independent-final-review",
+        scope,
+        commit_range,
+        outcome,
+        evidence,
+        timestamp,
+        "auto",
+        verification_scope,
+        "auto",
+        Some(fence),
     )
 }
 

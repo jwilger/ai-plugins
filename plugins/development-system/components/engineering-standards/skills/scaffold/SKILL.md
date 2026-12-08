@@ -144,6 +144,12 @@ the full profile after adoption, not a prerequisite for using this plugin.
 
 ### g. CI/CD themes
 
+For the selected PR/MR mode, generate ready-by-default delivery guidance in
+`AGENTS.md` or its referenced workflow rules. Require an explicit instruction
+in the current session identifying the specific PR/MR or its head branch
+before opening a draft or converting a ready request to draft. Reconcile
+older conflicting instructions only with permission to edit project guidance.
+
 - **Goal:** changes follow the repository-local delivery policy and ship through
   managed, automated releases where applicable — on whatever forge and runner
   the project already uses.

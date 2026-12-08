@@ -21,9 +21,11 @@ const nonblank = (value) => typeof value === "string" && /\S/u.test(value);
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 let repositoryRoot;
+let gitEnvironment;
 const git = (...argv) =>
   execFileSync("git", argv, {
     cwd: repositoryRoot,
+    env: gitEnvironment,
     maxBuffer: 64 * 1024 * 1024,
   });
 const gitText = (...argv) =>
@@ -179,15 +181,15 @@ function sameFile(a, b) {
   );
 }
 
-function fileIdentity(root, name) {
+function fileIdentity(root, name, format) {
   const absolute = Buffer.concat([Buffer.from(`${root}/`), name]);
   const stat = fs.lstatSync(absolute, { bigint: true });
   requireThat(
     stat.isFile() || stat.isSymbolicLink(),
     "unsupported source file type; recovery hold",
   );
-  objectFormat ??= gitText("rev-parse", "--show-object-format");
-  const hash = crypto.createHash(objectFormat);
+  format ??= objectFormat ??= gitText("rev-parse", "--show-object-format");
+  const hash = crypto.createHash(format);
   let mode;
   if (stat.isSymbolicLink()) {
     const bytes = fs.readlinkSync(absolute, { encoding: "buffer" });
@@ -328,7 +330,7 @@ function requiresCommittedGitlinks(operation, previous, ciStatus) {
   );
 }
 
-function gitlinkIdentity(root, name) {
+function gitlinkIdentity(root, name, exact = false) {
   const absolute = Buffer.concat([Buffer.from(root), Buffer.from("/"), name]);
   const hold =
     "submodule is missing or deinitialized; initialize the submodule at its recorded path before checkpointing";
@@ -359,8 +361,9 @@ function gitlinkIdentity(root, name) {
     };
     const childGit = (...argv) => {
       requireDirectory();
-      return execFileSync("git", argv, {
+      return execFileSync("git", ["-c", "core.fsmonitor=false", ...argv], {
         cwd: alias,
+        env: gitEnvironment,
         maxBuffer: 64 * 1024 * 1024,
       });
     };
@@ -378,25 +381,54 @@ function gitlinkIdentity(root, name) {
       hold,
     );
     const head = childGit("rev-parse", "HEAD").toString().trim();
-    requireThat(
-      childGit(
-        "status",
-        "--porcelain=v1",
-        "-z",
-        "--untracked-files=all",
-        "--ignore-submodules=none",
-      ).length === 0,
-      "submodule has dirty or untracked content; commit or reconcile child changes before checkpointing",
-    );
-    for (const entry of committedGitlinks(
-      childGit("ls-files", "--stage", "-z"),
-      childGit("ls-tree", "--full-tree", "-r", "-z", head),
-    )) {
-      const nested = gitlinkIdentity(absolute, entry.name);
+    if (exact) {
+      const format = childGit("rev-parse", "--show-object-format")
+        .toString()
+        .trim();
       requireThat(
-        nested.oid === entry.oid,
-        "nested submodule has dirty HEAD; reconcile child changes before checkpointing",
+        childGit(
+          "diff-index",
+          "--cached",
+          "--raw",
+          "--ignore-submodules=none",
+          head,
+          "--",
+        ).length === 0 &&
+          childGit("ls-files", "--others", "--exclude-standard", "-z")
+            .length === 0,
+        "submodule index or untracked content differs from its committed candidate",
       );
+      for (const { name, mode, oid } of committedTree(childGit, head)) {
+        const live =
+          mode === "160000"
+            ? gitlinkIdentity(absolute, name, true)
+            : fileIdentity(absolute, name, format);
+        requireThat(
+          live.mode === mode && live.oid === oid,
+          "submodule live source differs from its committed candidate",
+        );
+      }
+    } else {
+      requireThat(
+        childGit(
+          "status",
+          "--porcelain=v1",
+          "-z",
+          "--untracked-files=all",
+          "--ignore-submodules=none",
+        ).length === 0,
+        "submodule has dirty or untracked content; commit or reconcile child changes before checkpointing",
+      );
+      for (const entry of committedGitlinks(
+        childGit("ls-files", "--stage", "-z"),
+        childGit("ls-tree", "--full-tree", "-r", "-z", head),
+      )) {
+        const nested = gitlinkIdentity(absolute, entry.name);
+        requireThat(
+          nested.oid === entry.oid,
+          "nested submodule has dirty HEAD; reconcile child changes before checkpointing",
+        );
+      }
     }
     requireThat(
       childGit("rev-parse", "HEAD").toString().trim() === head,
@@ -411,7 +443,7 @@ function gitlinkIdentity(root, name) {
 
 // Unlike snapshot, raw source identity is independent of HEAD/staging and clean
 // filters. Index modes identify gitlinks; their identity uses actual child HEAD.
-function sourceIdentity(root) {
+function sourceIdentity(root, exact = false) {
   const entries = indexEntries(git("ls-files", "--full-name", "--stage", "-z"));
   const unique = new Map(
     entries.map((entry) => [entry.name.toString("hex"), entry]),
@@ -425,7 +457,7 @@ function sourceIdentity(root) {
     Buffer.compare(a.name, b.name),
   )) {
     let identity;
-    if (mode === "160000") identity = gitlinkIdentity(root, name);
+    if (mode === "160000") identity = gitlinkIdentity(root, name, exact);
     else {
       try {
         identity = fileIdentity(root, name);
@@ -574,10 +606,16 @@ function prepare(operationId, operation, inputFile) {
     input && typeof input === "object" && !Array.isArray(input),
     "operation input must be an object",
   );
+  const guardedReview =
+    operation === "terminal-review-pass" &&
+    (Object.hasOwn(input, "expected_ref") ||
+      Object.hasOwn(input, "expected_source_sha256"));
   const keys =
     operation === "initialize" && input.mode !== "local-only"
       ? [...specs.initialize, "remote", "ref"]
-      : specs[operation];
+      : guardedReview
+        ? [...evidenceKeys, "expected_ref", "expected_source_sha256"]
+        : specs[operation];
   requireThat(
     keys !== undefined || operation === "read",
     "unknown checkpoint operation",
@@ -602,6 +640,7 @@ function prepare(operationId, operation, inputFile) {
       receipt.request_sha256 === requestDigest,
       "operation id already used for different input",
     );
+    if (guardedReview) requireGuardedReviewReplay(input, operationId);
     return { replayed: true, receipt };
   }
   requireThat(
@@ -629,6 +668,11 @@ function prepare(operationId, operation, inputFile) {
   );
   const root = gitText("rev-parse", "--show-toplevel");
   repositoryRoot = root;
+  const reviewFence = guardedReview
+    ? { ref: input.expected_ref, source_sha256: input.expected_source_sha256 }
+    : null;
+  if (reviewFence)
+    requireTerminalReviewFence(root, reviewFence, input.expected_predecessor);
   const identity = snapshot(root);
   const source = sourceIdentity(root);
   let evidence = null;
@@ -1321,13 +1365,14 @@ function prepare(operationId, operation, inputFile) {
     delivery_mode: mode,
     evidence_ref: evidence,
     ...(metadataRecovery ? { metadata_recovery: metadataRecovery } : {}),
+    ...(reviewFence ? { terminal_review_fence: reviewFence } : {}),
   };
 }
 
 // Bound the passive status reader independently of the authoritative writer.
 const maxStatusRecordBytes = 1024 * 1024;
 
-function readStatusRecord(latest) {
+function readBoundedRegularFile(latest) {
   const fd = fs.openSync(
     latest,
     fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
@@ -1353,6 +1398,11 @@ function readStatusRecord(latest) {
   } finally {
     fs.closeSync(fd);
   }
+  return { bytes, opened };
+}
+
+function readStatusRecord(latest) {
+  const { bytes, opened } = readBoundedRegularFile(latest);
   const parsed = parseCheckpoint(bytes, { strictEncoding: true });
   requireThat(
     parsed.record.generation === 0 ||
@@ -1372,7 +1422,7 @@ function unchangedStatusFile(latest, opened) {
   );
 }
 
-function checkoutGit(project) {
+function checkoutGitEnvironment(project) {
   const env = { ...process.env };
   // The status command observes --project, not an inherited index or Git dir.
   const localNames = execFileSync("git", ["rev-parse", "--local-env-vars"], {
@@ -1381,12 +1431,13 @@ function checkoutGit(project) {
   });
   for (const name of localNames.trim().split("\n")) delete env[name];
   delete env.GIT_CEILING_DIRECTORIES;
-  return (cwd, ...argv) =>
-    execFileSync("git", argv, { cwd, env, encoding: "utf8" });
+  return env;
 }
 
 function checkpointStatus(project, id) {
-  const statusGit = checkoutGit(project);
+  const env = checkoutGitEnvironment(project);
+  const statusGit = (cwd, ...argv) =>
+    execFileSync("git", argv, { cwd, env, encoding: "utf8" });
   const checkout = statusGit(project, "rev-parse", "--show-toplevel").slice(
     0,
     -1,
@@ -1474,8 +1525,260 @@ function checkpointStatus(project, id) {
   }
 }
 
+// Local half of resumption. The production caller must obtain expectedRef
+// from task/forge reconciliation, not by echoing the current branch. This
+// probe neither grants review credit nor authorizes a transition.
+function committedTree(readGit, head) {
+  return splitPaths(readGit("ls-tree", "--full-tree", "-r", "-z", head)).map(
+    (entry) => {
+      const tab = entry.indexOf(9);
+      requireThat(tab > 0, "malformed Git tree entry");
+      const [mode, , oid] = entry.subarray(0, tab).toString("ascii").split(" ");
+      return { name: entry.subarray(tab + 1), mode, oid };
+    },
+  );
+}
+
+function discoverPiReviewOperation(record) {
+  if (record.next_action !== "complete") return undefined;
+  const evidence = record.gates.terminal_review_receipt?.receipt_ref;
+  const digest = / sha256=([a-f0-9]{64})$/u.exec(evidence ?? "");
+  requireThat(digest, "checkpoint has no Pi terminal review operation");
+  return `pi-terminal-${digest[1]}`;
+}
+
+function requireRepairPushStage(record, candidate) {
+  requireThat(
+    record.delivery?.mode === "pull-request" &&
+      record.state === "committed" &&
+      record.next_action === "push" &&
+      record.delivery.commit_oid === candidate &&
+      record.delivery.pushed_oid === null &&
+      record.gates.exact_identity_verification_receipt?.outcome === "pass",
+    "checkpoint is not at the exact verified repair push stage",
+  );
+}
+
+function inspectTerminalReview(
+  project,
+  id,
+  expectedRef,
+  operationId,
+  repair = false,
+) {
+  requireThat(validId(id), "invalid checkpoint id");
+  requireThat(
+    expectedRef?.startsWith("refs/heads/"),
+    "expected full branch ref",
+  );
+  gitEnvironment = {
+    ...checkoutGitEnvironment(project),
+    GIT_NO_REPLACE_OBJECTS: "1",
+  };
+  repositoryRoot = project;
+  git("check-ref-format", expectedRef);
+  repositoryRoot = git("rev-parse", "--show-toplevel").toString().slice(0, -1);
+  objectFormat = gitText("rev-parse", "--show-object-format");
+  const common = git("rev-parse", "--path-format=absolute", "--git-common-dir")
+    .toString()
+    .slice(0, -1);
+  const latest = path.join(
+    common,
+    "development-system",
+    "checkpoints",
+    `${id}.latest`,
+  );
+  const requireNoPending = () =>
+    requireThat(
+      !fs.lstatSync(`${latest}.pending-operation`, { throwIfNoEntry: false }),
+      "pending checkpoint publication; recovery hold",
+    );
+  requireNoPending();
+  const { record, digest: recordDigest, opened } = readStatusRecord(latest);
+  const candidate = record.snapshot.head_oid;
+  const gate = record.gates.terminal_review_receipt;
+  if (operationId === null) operationId = discoverPiReviewOperation(record);
+  if (repair) requireRepairPushStage(record, candidate);
+  else
+    requireThat(
+      record.delivery?.mode === "pull-request" &&
+        record.delivery.pushed_oid === candidate &&
+        (operationId === undefined
+          ? record.next_action === "terminal-review" && gate == null
+          : record.next_action === "complete" &&
+            gate?.scope === "final-acceptance"),
+      "checkpoint is not at the expected pull-request terminal review stage",
+    );
+  const requireCandidate = () => {
+    let ref;
+    try {
+      ref = gitText("symbolic-ref", "--quiet", "HEAD");
+    } catch (error) {
+      if (error.status !== 1) throw error;
+    }
+    requireThat(
+      ref === expectedRef,
+      "wrong worktree branch for terminal review",
+    );
+    const branch = Buffer.from(`branch ${expectedRef}`);
+    const worktrees = splitPaths(git("worktree", "list", "--porcelain", "-z"));
+    requireThat(
+      worktrees.filter((field) => field.equals(branch)).length === 1,
+      "terminal review branch does not identify a unique worktree",
+    );
+    requireThat(
+      gitText("rev-parse", "HEAD") === candidate,
+      "checkpoint candidate differs from HEAD",
+    );
+  };
+  requireCandidate();
+  requireThat(
+    record.snapshot.tracked_sha256 === emptyHash &&
+      record.snapshot.untracked_sha256 === emptyHash,
+    "terminal review requires a recorded clean candidate",
+  );
+  requireThat(
+    git(
+      "diff-index",
+      "--cached",
+      "--raw",
+      "--ignore-submodules=none",
+      candidate,
+      "--",
+    ).length === 0,
+    "terminal review requires the candidate's exact index",
+  );
+  // Compare raw files and child HEADs to the committed tree even if Git's
+  // clean filters or index flags would hide a worktree change.
+  const expected = crypto.createHash("sha256");
+  for (const entry of committedTree(git, candidate).sort((a, b) =>
+    Buffer.compare(a.name, b.name),
+  ))
+    pathDigestUpdate(expected, entry.name, entry);
+  const source = sourceIdentity(repositoryRoot, true);
+  requireThat(
+    source === expected.digest("hex"),
+    "live source differs from the committed candidate",
+  );
+  const completion =
+    operationId === undefined
+      ? null
+      : completedTerminalReview({
+          latest,
+          operationId,
+          record,
+          recordDigest,
+          expectedRef,
+          source,
+        });
+  requireCandidate();
+  requireNoPending();
+  requireThat(
+    unchangedStatusFile(latest, opened),
+    "checkpoint changed during reconciliation",
+  );
+  return {
+    checkout: repositoryRoot,
+    checkpoint_id: id,
+    generation: record.generation,
+    record_sha256: recordDigest,
+    candidate_oid: candidate,
+    baseline_oid: record.baseline_oid,
+    source_sha256: source,
+    ref: expectedRef,
+    ci: record.ci,
+    ...(completion ? { completion } : {}),
+  };
+}
+
+function completedTerminalReview({
+  latest,
+  operationId,
+  record,
+  recordDigest,
+  expectedRef,
+  source,
+}) {
+  requireThat(validId(operationId), "invalid terminal review operation id");
+  const file = path.join(`${latest}.operations`, `${operationId}.json`);
+  const { bytes, opened } = readBoundedRegularFile(file);
+  const receipt = JSON.parse(bytes.toString("utf8"));
+  const gate = record.gates.terminal_review_receipt;
+  requireThat(
+    receipt.operation_id === operationId &&
+      receipt.operation === "terminal-review-pass" &&
+      receipt.record_sha256 === recordDigest &&
+      equal(receipt.record, record) &&
+      receipt.terminal_review_fence?.ref === expectedRef &&
+      receipt.terminal_review_fence.source_sha256 === source &&
+      receipt.evidence_ref === gate.receipt_ref &&
+      gate.source_sha256 === source &&
+      gate.head_oid === record.snapshot.head_oid &&
+      gate.baseline_oid === record.baseline_oid &&
+      unchangedStatusFile(file, opened),
+    "completed checkpoint does not match the guarded review operation",
+  );
+  return {
+    operation_id: operationId,
+    predecessor_sha256: record.predecessor_sha256,
+    evidence_ref: gate.receipt_ref,
+  };
+}
+
+function requireGuardedReviewReplay(input, operationId) {
+  const completed = inspectTerminalReview(
+    gitText("rev-parse", "--show-toplevel"),
+    path.basename(target, ".latest"),
+    input.expected_ref,
+    operationId,
+  );
+  requireThat(
+    completed.source_sha256 === input.expected_source_sha256 &&
+      completed.generation === input.expected_generation &&
+      completed.completion.predecessor_sha256 === input.expected_predecessor,
+    "completed checkpoint does not match the guarded review input",
+  );
+}
+
+function requireTerminalReviewFence(root, fence, predecessorDigest) {
+  const latest = path.basename(target);
+  requireThat(latest.endsWith(".latest"), "invalid terminal-review target");
+  const saved = { repositoryRoot, gitEnvironment, objectFormat };
+  try {
+    const live = inspectTerminalReview(root, latest.slice(0, -7), fence.ref);
+    requireThat(
+      live.record_sha256 === predecessorDigest &&
+        live.source_sha256 === fence.source_sha256,
+      "terminal-review worktree fence changed",
+    );
+  } finally {
+    ({ repositoryRoot, gitEnvironment, objectFormat } = saved);
+  }
+}
+
 try {
   switch (command) {
+    case "inspect-repair-push":
+    case "inspect-terminal-review":
+    case "inspect-terminal-review-resume":
+    case "inspect-completed-terminal-review":
+      requireThat(
+        args.length ===
+          (command === "inspect-completed-terminal-review" ? 3 : 2),
+        "invalid terminal review probe arguments",
+      );
+      process.stdout.write(
+        `${JSON.stringify(
+          inspectTerminalReview(
+            target,
+            args[0],
+            args[1],
+            command === "inspect-terminal-review-resume" ? null : args[2],
+            command === "inspect-repair-push",
+          ),
+        )}\n`,
+      );
+      break;
     case "status":
       process.stdout.write(
         `${JSON.stringify(checkpointStatus(target, args[0]))}\n`,
@@ -1530,6 +1833,12 @@ try {
         sourceIdentity(repositoryRoot) === receipt.source_sha256,
         "raw source changed while publishing checkpoint; recovery hold",
       );
+      if (receipt.terminal_review_fence)
+        requireTerminalReviewFence(
+          repositoryRoot,
+          receipt.terminal_review_fence,
+          receipt.record.predecessor_sha256,
+        );
       if (
         requiresCommittedGitlinks(
           receipt.operation,

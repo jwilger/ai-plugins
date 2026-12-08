@@ -2,12 +2,14 @@
 
 Configured repository development, task tracking, and independent review for Codex.
 
-An [experimental Pi adapter](../../docs/adr/0029-experimental-pi-development-system.md)
-adds advisory setup and read-only checkpoint status on Linux x86_64. It does
-not provide Codex review or delivery parity. The published `0.1.1` pin requires
-Pi 1.7.0; the `0.1.2` candidate adds stable Pi 1.8.x support. See the
-[Pi release runbook](../../docs/development-system-pi-release.md) for release
-and verification requirements.
+On Pi 1.8.x for Linux x86_64, the `0.2.0` package candidate supports
+GitHub pull-request review and delivery without Codex. It uses the same
+checkpoint format, review coordinator, and Tiber task authority. See the
+[Pi operator guide](../../scripts/development-system/pi-npm-readme.md) for
+resumption, legacy draft readiness, and holds. This does not imply parity
+with every Codex workflow or support other forges. The
+[Pi release runbook](../../docs/development-system-pi-release.md) describes
+publication and verification.
 
 ## Start a project or adopt an existing one
 
@@ -34,6 +36,22 @@ how development-system should fit our conventions. Preserve our existing hooks
 unless I approve replacing them.” Identify pre-existing failures separately from
 regressions. Begin with a bounded bug fix or feature rather than a migration of
 the whole repository.
+
+### Updating PR/MR guidance
+
+PR/MR projects publish ready by default after independent review of the exact
+head. Opening a draft or converting a ready request to draft requires an
+explicit instruction in the current session identifying that PR/MR or its head
+branch. The instruction applies only to that request in that session.
+
+For an existing installation, update Development System to 10.5.0 or later and
+restart the harness so it loads the updated skills. Review project-owned
+`AGENTS.md` and its linked workflow rules for draft-first and return-to-draft
+guidance and authorize the edits needed to reconcile them. This policy update
+needs no configuration migration and leaves existing PRs/MRs untouched.
+During authorized delivery of an existing draft, follow current instructions
+for that PR and verify the independently reviewed head before and after marking
+it ready.
 
 ## Get the most benefit
 

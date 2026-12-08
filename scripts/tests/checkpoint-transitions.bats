@@ -766,27 +766,152 @@ ci_fields() {
   [ "$(jq -r '.next_action' <<<"$record")" = complete ]
 }
 
+@test "terminal review reconciles the exact worktree and confirms one guarded transition" {
+  submodule_fixture
+  baseline=$(git -C "$repo" rev-parse HEAD)
+  git -C "$repo" branch -M review-candidate
+  ssh-keygen -q -t ed25519 -N '' -f "$records/review-signing-key"
+  printf 'test@example.invalid %s\n' "$(<"$records/review-signing-key.pub")" >"$records/review-allowed-signers"
+  git -C "$repo" config gpg.format ssh
+  git -C "$repo" config user.signingkey "$records/review-signing-key"
+  git -C "$repo" config gpg.ssh.allowedSignersFile "$records/review-allowed-signers"
+  git -C "$repo" config commit.gpgsign true
+  remote_committed
+  git -C "$repo" verify-commit HEAD
+  probe="$ROOT/plugins/development-system/scripts/checkpoint-operations.mjs"
+  run node "$probe" inspect-repair-push "$repo" task refs/heads/review-candidate
+  [ "$status" -eq 0 ]
+  jq -e --arg head "$(git -C "$repo" rev-parse HEAD)" '
+    .candidate_oid == $head and .completion == null and .generation == 4
+  ' <<<"$output"
+  git -C "$repo" push -q origin HEAD:refs/heads/review-candidate
+  invoke push-readback '{"remote":"origin","ref":"refs/heads/review-candidate"}'
+  accepted
+  invoke ci-register "$(ci_fields branch-build success)"
+  accepted
+  invoke ci-register "$(ci_fields pull-request-build success)"
+  accepted
+  before=$(sha256sum "$target")
+  candidate=$(git -C "$repo" rev-parse HEAD)
+  run node "$probe" inspect-repair-push "$repo" task refs/heads/review-candidate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'not at the exact verified repair push stage'* ]]
+  run node "$probe" inspect-terminal-review "$repo" task refs/heads/review-candidate
+  [ "$status" -eq 0 ]
+  jq -e --arg candidate "$candidate" --arg baseline "$baseline" --arg digest "${before%% *}" '
+    .candidate_oid == $candidate and .baseline_oid == $baseline and .record_sha256 == $digest and
+    .checkpoint_id == "task" and .generation == 7 and .ref == "refs/heads/review-candidate" and
+    .ci.terminal_success_run_id == "pull-request-build" and
+    ([.ci.runs[] | select(.commit_oid == $candidate and .status == "success") | .run_id]
+      == ["branch-build", "pull-request-build"])
+  ' <<<"$output"
+  first=$output
+  other="$BATS_TEST_TMPDIR/other"
+  git -C "$repo" worktree add -qb same-head "$other" HEAD
+  run env GIT_DIR="$repo/.git" GIT_WORK_TREE="$repo" node "$probe" inspect-terminal-review "$other" task refs/heads/review-candidate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'wrong worktree branch for terminal review'* ]]
+  run env GIT_DIR="$other/.git" GIT_WORK_TREE="$other" node "$probe" inspect-terminal-review "$repo" task refs/heads/review-candidate
+  [ "$status" -eq 0 ]
+  [ "$output" = "$first" ]
+  duplicate="$BATS_TEST_TMPDIR/duplicate"
+  git -C "$repo" worktree add -q --force "$duplicate" review-candidate
+  run node "$probe" inspect-terminal-review "$repo" task refs/heads/review-candidate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'terminal review branch does not identify a unique worktree'* ]]
+  git -C "$repo" worktree remove "$duplicate"
+
+  git -C "$repo" update-index --assume-unchanged source
+  printf 'hidden raw drift\n' >"$repo/source"
+  run node "$probe" inspect-terminal-review "$repo" task refs/heads/review-candidate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'live source differs from the committed candidate'* ]]
+  git -C "$repo" update-index --no-assume-unchanged source
+  git -C "$repo" restore source
+  git -C "$repo/child" update-index --assume-unchanged file
+  printf 'hidden child drift\n' >"$repo/child/file"
+  [ -z "$(git -C "$repo/child" status --porcelain)" ]
+  run node "$probe" inspect-terminal-review "$repo" task refs/heads/review-candidate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'submodule live source differs from its committed candidate'* ]]
+  git -C "$repo/child" update-index --no-assume-unchanged file
+  git -C "$repo/child" restore file
+  printf 'pending\n' >"$target.pending-operation"
+  run node "$probe" inspect-terminal-review "$repo" task refs/heads/review-candidate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'pending checkpoint publication; recovery hold'* ]]
+  [ "$(<"$target.pending-operation")" = pending ]
+  rm "$target.pending-operation"
+  review_fields=$(evidence_fields "$(jq -c '{expected_ref:.ref,expected_source_sha256:.source_sha256}' <<<"$first")")
+  evidence_digest=$(sha256sum "$evidence")
+  review_op="pi-terminal-${evidence_digest%% *}"
+  invoke_cwd=$other invoke terminal-review-pass "$review_fields" "$review_op"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'wrong worktree branch for terminal review'* ]]
+  [ "$(sha256sum "$target")" = "$before" ]
+  invoke terminal-review-pass "$(jq -c '.expected_source_sha256 = "stale-scope"' <<<"$review_fields")" "$review_op"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'terminal-review worktree fence changed'* ]]
+  git -C "$repo" commit -q --allow-empty -m replacement
+  run node "$probe" inspect-terminal-review "$repo" task refs/heads/review-candidate
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'checkpoint candidate differs from HEAD'* ]]
+  [ "$(sha256sum "$target")" = "$before" ]
+  git -C "$repo" reset -q --hard "$candidate"
+  invoke terminal-review-pass "$review_fields" "$review_op"
+  accepted
+  [ "$(jq -r '.next_action' <<<"$record")" = complete ]
+  [ "$(jq -r '.generation' <<<"$record")" -eq 8 ]
+  after=$(sha256sum "$target")
+  run bash -c 'cd "$1" && exec "$2" task "$3" terminal-review-pass "$4"' _ "$repo" "$transition" "$review_op" "$records/request.json"
+  [ "$status" -eq 0 ]
+  [ "$(sha256sum "$target")" = "$after" ]
+  jq -e --arg candidate "$candidate" '.record.gates.terminal_review_receipt.head_oid == $candidate and .terminal_review_fence.ref == "refs/heads/review-candidate"' <<<"$output"
+  run node "$probe" inspect-completed-terminal-review "$repo" task refs/heads/review-candidate "$review_op"
+  [ "$status" -eq 0 ]
+  jq -e --arg digest "${after%% *}" --arg previous "${before%% *}" --arg op "$review_op" '
+    .record_sha256 == $digest and .generation == 8 and
+    .completion.operation_id == $op and .completion.predecessor_sha256 == $previous
+  ' <<<"$output"
+  completed=$output
+  run node "$probe" inspect-terminal-review-resume "$repo" task refs/heads/review-candidate
+  [ "$status" -eq 0 ]
+  [ "$output" = "$completed" ]
+  run node "$probe" inspect-terminal-review-resume "$other" task refs/heads/review-candidate
+  [ "$status" -ne 0 ]
+  run node "$probe" inspect-completed-terminal-review "$other" task refs/heads/review-candidate "$review_op"
+  [ "$status" -ne 0 ]
+  run node "$probe" inspect-completed-terminal-review "$repo" task refs/heads/review-candidate wrong-operation
+  [ "$status" -ne 0 ]
+  run bash -c 'cd "$1" && exec "$2" task "$3" terminal-review-pass "$4"' _ "$other" "$transition" "$review_op" "$records/request.json"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *'wrong worktree branch for terminal review'* ]]
+  [ "$(sha256sum "$target")" = "$after" ]
+}
+
 @test "failed CI preserves its observations across a new run and recovery cannot reuse a terminal run" {
   remote_committed
   git -C "$repo" push -q origin HEAD:refs/heads/main
   invoke push-readback '{"remote":"origin","ref":"refs/heads/main"}'
   accepted
-  invoke ci-register "$(ci_fields run-failed failure)"
+  invoke ci-register "$(ci_fields 305 failure)"
   accepted
   [ "$(jq -r '.next_action' <<<"$record")" = enter-ci-recovery ]
-  invoke ci-observe "$(ci_fields run-failed success)"
+  invoke ci-observe "$(ci_fields 305 success)"
   [ "$status" -ne 0 ]
-  invoke ci-retry-diagnosis "$(ci_fields run-failed failure | jq 'del(.status) + {classification:"caused",rationale:"fixture diagnosis"}')"
+  invoke ci-register "$(ci_fields 305/attempts/2 running)"
   [ "$status" -ne 0 ]
-  invoke ci-retry-diagnosis "$(ci_fields run-failed failure | jq 'del(.status) + {classification:"transient",rationale:"isolated fixture proves infrastructure failed without source change"}')"
+  invoke ci-retry-diagnosis "$(ci_fields 305 failure | jq 'del(.status) + {classification:"caused",rationale:"fixture diagnosis"}')"
+  [ "$status" -ne 0 ]
+  invoke ci-retry-diagnosis "$(ci_fields 305 failure | jq 'del(.status) + {classification:"transient",rationale:"isolated fixture proves infrastructure failed without source change"}')"
   accepted
-  invoke ci-register "$(ci_fields run-retry running)"
+  invoke ci-register "$(ci_fields 305/attempts/2 running)"
   accepted
-  invoke ci-observe "$(ci_fields run-retry success)"
+  invoke ci-observe "$(ci_fields 305/attempts/2 success)"
   accepted
   [ "$(jq '.ci.runs | length' <<<"$record")" = 3 ]
   [ "$(jq -r '.ci.runs[0].status' <<<"$record")" = failure ]
-  [ "$(jq -r '.ci.terminal_success_run_id' <<<"$record")" = run-retry ]
+  [ "$(jq -r '.ci.terminal_success_run_id' <<<"$record")" = 305/attempts/2 ]
   [ "$(jq -r '.next_action' <<<"$record")" = terminal-review ]
 }
 

@@ -203,6 +203,15 @@ can follow a successful push. Reissue a staged write only if sync reports
 the candidate was discarded. If the error says the requested change was not
 staged, retry it after sync resolves the earlier transaction.
 
+Pi delivery transactions are bound to one board revision. A stale lease
+stops delivery so it can be planned again against the current board. After
+an ambiguous push, sync checks the pinned origin for the saved candidate or a
+later append that excludes it. An unchanged or divergent board keeps the hold.
+If the outcome is still unknown, address the reported cause and wait for a
+separately authorized board update from another checkout with an independent
+Git directory, then run sync again. Preserve the board history and the saved
+candidate during recovery.
+
 When you start working on an existing task, move it out of the backlog first:
 
 ```shell

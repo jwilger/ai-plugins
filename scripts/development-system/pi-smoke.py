@@ -34,11 +34,18 @@ TIBER = "pi-tiber@1.6.1"
 PUBLIC = "https://registry.npmjs.org"
 CHECKPOINT = "smoke-task"
 GATE = "causal-edit: implement smoke fixture"
-SKILLS = {"checkpoint-status", "engineering-standards", "setup", "worktrees"}
+SKILLS = {"checkpoint-status", "delivery", "engineering-standards", "setup", "worktrees"}
 OPTIONAL_SKILLS = {"agentic-systems", "eval-case-reporting"}
 ANSI = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))")
 SHARED = runpy.run_path(str(ROOT / "scripts/tiber/pi-smoke.py"))
 require, run, mcp_status = (SHARED[name] for name in ("require", "run", "mcp_status"))
+
+
+def decode_smoke_json(data):
+    try:
+        return json.loads(data)
+    except ValueError as error:
+        raise RuntimeError("Invalid JSON in the smoke fixture or runtime output") from error
 
 
 @contextmanager
@@ -57,7 +64,7 @@ def npm_registry(tarballs):
             if member is None:
                 raise RuntimeError(f"{path}: missing npm package manifest")
             with member:
-                manifest = json.load(member)
+                manifest = decode_smoke_json(member.read())
         require(
             (manifest.get("name"), manifest.get("version")) == (name, version),
             f"{path}: expected {pin}",
@@ -394,8 +401,10 @@ def smoke(pi, repo, root, env, ds_pin, install, tiber_pin, pinned_upgrades):
     project_config(repo, True)
     before = evidence()
     install(ds_pin)
+    delivery_surface = int(ds_pin.split("@")[1].split(".")[1]) >= 2
+    installed_skills = SKILLS if delivery_surface else SKILLS - {"delivery"}
     with tui(pi, repo, env) as term:
-        skills(term, SKILLS | OPTIONAL_SKILLS)
+        skills(term, installed_skills | OPTIONAL_SKILLS)
         term.expect(checkout + r"\s+No checkpoint bound\.")
         term.doctor(
             r"Project configuration: configured\.\s+development-discipline:[^\r\n]*\s+"
@@ -403,7 +412,26 @@ def smoke(pi, repo, root, env, ds_pin, install, tiber_pin, pinned_upgrades):
             r"`pi install npm:pi-tiber@1\.6\.1`"
         )
         term.submit("Create the disposable smoke session.", r"Smoke session ready\.")
+        if delivery_surface:
+            term.submit(
+                "Exercise unbound delivery tool",
+                r"Bind a checkpoint and supply a valid action",
+            )
+            term.submit(
+                "/development-system-review review /nonexistent-request.json",
+                r"Bind a checkpoint and supply a valid action",
+            )
         term.submit(f"/development-system bind {CHECKPOINT}", bound_status)
+        if delivery_surface:
+            term.submit(
+                "/development-system-review review /nonexistent-request.json",
+                r"Terminal review held\. Check request",
+            )
+            for action in ("arm", "squash", "verify", "close"):
+                term.submit(
+                    f"/development-system-review {action} /nonexistent-request.json",
+                    r"Terminal review held\. Check request",
+                )
     sessions = list((agent / "sessions").rglob("*.jsonl"))
     require(len(sessions) == 1, f"Expected one persisted Pi session, found {sessions}")
     entries = list(map(json.loads, sessions[0].read_text().splitlines()))
@@ -481,12 +509,15 @@ def smoke(pi, repo, root, env, ds_pin, install, tiber_pin, pinned_upgrades):
     )
     calls = [
         event
-        for event in map(json.loads, preview_output.splitlines())
+        for event in map(decode_smoke_json, preview_output.splitlines())
         if event.get("type") == "tool_execution_end" and event.get("toolName") == "codemode"
     ]
     require(len(calls) == 1 and not calls[0]["isError"], preview_output)
     rendered = "\n".join(block["text"] for block in calls[0]["result"]["content"] if block["type"] == "text")
-    preview = next((json.loads(line) for line in rendered.splitlines() if line.startswith('{"')), {})
+    preview = next(
+        (decode_smoke_json(line) for line in rendered.splitlines() if line.startswith('{"')),
+        {},
+    )
     require(
         preview.get("project_root") == str(repo)
         and preview.get("configuration_state") == "current"
@@ -502,14 +533,14 @@ def smoke(pi, repo, root, env, ds_pin, install, tiber_pin, pinned_upgrades):
     settings_file = agent / "settings.json"
     trusted_settings = settings_file.read_bytes()
     settings_file.write_text(
-        json.dumps({**json.loads(trusted_settings), "defaultProjectTrust": "never"})
+        json.dumps({**decode_smoke_json(trusted_settings), "defaultProjectTrust": "never"})
     )
     # Pi treats folders with no Pi-local resources as implicitly trusted.
     project_settings = repo / ".pi" / "settings.json"
     project_settings.parent.mkdir()
     project_settings.write_text("{}\n")
     with tui(pi, repo, env, "--no-session") as term:
-        skills(term, SKILLS - {"checkpoint-status"})
+        skills(term, SKILLS - {"checkpoint-status", "delivery"})
         term.doctor(
             r"Project is not trusted; diagnostics did not inspect project configuration or checkpoint state\."
         )
@@ -521,7 +552,7 @@ def smoke(pi, repo, root, env, ds_pin, install, tiber_pin, pinned_upgrades):
 
     project_config(repo, False)
     with tui(pi, repo, env, "--no-session") as term:
-        skills(term, SKILLS)
+        skills(term, installed_skills)
         term.doctor(r"tiber: integration disabled for this project\.")
         require("required but not registered" not in term.output(), term.output())
     untouched(before)
@@ -599,12 +630,12 @@ def smoke(pi, repo, root, env, ds_pin, install, tiber_pin, pinned_upgrades):
             return agent / "npm/node_modules" / name / "package.json"
 
         def exact_pins(*pins):
-            actual = json.loads(settings_file.read_text()).get("packages")
+            actual = decode_smoke_json(settings_file.read_bytes()).get("packages")
             require(
                 actual == [f"npm:{pin}" for pin in pins], f"Unexpected Pi pins: {actual}"
             )
             for pin in pins:
-                manifest = json.loads(installed_manifest(pin).read_text())
+                manifest = decode_smoke_json(installed_manifest(pin).read_bytes())
                 installed = f'{manifest["name"]}@{manifest["version"]}'
                 require(installed == pin, f"Expected installed {pin}, got {installed}")
 

@@ -7745,11 +7745,12 @@ fn attach_review_round_evidence(
             let attestation = lens.reported_caller_attestation.clone().unwrap_or_else(|| {
                 serde_json::to_value(&lens.caller_attestation).expect("attestation serializes")
             });
-            // Retain only protocol attestations, not arbitrary report/summary text.
+            // The exchange digest is a caller-provided correlation, not an
+            // authorization or a native attestation of the actual model.
             let caller_attestation = attestation
                 .as_object()
                 .map(|fields| {
-                    Value::Object(
+                    let mut retained: serde_json::Map<String, Value> =
                         ["model_role", "fresh_context", "closed_after_result"]
                             .iter()
                             .filter_map(|key| {
@@ -7757,8 +7758,20 @@ fn attach_review_round_evidence(
                                     .get(*key)
                                     .map(|value| ((*key).to_owned(), value.clone()))
                             })
-                            .collect(),
-                    )
+                            .collect();
+                    if let Some(digest) = fields
+                        .get("exchange_sha256")
+                        .and_then(Value::as_str)
+                        .filter(|digest| {
+                            digest.len() == 64
+                                && digest.bytes().all(|byte| {
+                                    byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
+                                })
+                        })
+                    {
+                        retained.insert("exchange_sha256".into(), json!(digest));
+                    }
+                    Value::Object(retained)
                 })
                 .unwrap_or(Value::Null);
             review_yield::ReviewAttempt {
@@ -12141,6 +12154,15 @@ fn main() {
     let result = match mode {
         LaunchMode::ProjectFeatures => env::current_dir()
             .and_then(|cwd| writeln!(io::stdout().lock(), "{}", project_features(&cwd))),
+        LaunchMode::DeliveryTaskSnapshot {
+            task_id,
+            origin,
+            review_id,
+        } => delivery_task_snapshot(&task_id, &origin, review_id.as_deref()),
+        LaunchMode::PublishDeliveryReview => publish_delivery_review(io::stdin().lock()),
+        LaunchMode::PublishDeliveryPullLink => publish_delivery_pull_link(io::stdin().lock()),
+        LaunchMode::PublishDeliveryClosure => publish_delivery_closure(io::stdin().lock()),
+        LaunchMode::AssertDeliveryCiRepair(args) => assert_delivery_ci_repair(&args),
         LaunchMode::Mcp(surface, harness) => {
             run_stdio_with_surface(io::stdin().lock(), io::stdout().lock(), surface, harness)
         }
@@ -12149,6 +12171,204 @@ fn main() {
         eprintln!("development-discipline.mcp.error {error}");
         std::process::exit(1);
     }
+}
+
+fn assert_delivery_ci_repair(args: &[String; 6]) -> io::Result<()> {
+    let [origin, revision, incident, epoch, failed_sha, git_ref] = args;
+    let unavailable = || io::Error::other("delivery_ci_repair_not_authorized");
+    if env::var_os("TIBER_CLAIM_SESSION").is_none() {
+        return Err(unavailable());
+    }
+    let epoch = epoch.parse::<u64>().map_err(|_| unavailable())?;
+    let run_id = tiber_git::assert_delivery_ci_repair_at(
+        &env::current_dir()?,
+        origin,
+        revision,
+        incident,
+        epoch,
+        failed_sha,
+        git_ref,
+    )
+    .map_err(|_| unavailable())?;
+    serde_json::to_writer(io::stdout().lock(), &run_id)?;
+    Ok(())
+}
+
+fn delivery_task_snapshot(task_id: &str, origin: &str, review_id: Option<&str>) -> io::Result<()> {
+    let cwd = env::current_dir()?;
+    // Git/Tiber errors can include private remote URLs or task contents.
+    let unavailable = |_| io::Error::other("delivery_task_snapshot_unavailable");
+    let output = io::stdout().lock();
+    if let Some(review_id) = review_id {
+        let snapshot = tiber_git::delivery_review_snapshot_at(&cwd, task_id, origin, review_id)
+            .map_err(unavailable)?;
+        require_delivery_task_stem(task_id, &snapshot.task.stem)?;
+        serde_json::to_writer(output, &snapshot)?;
+    } else {
+        let snapshot =
+            tiber_git::delivery_task_snapshot_at(&cwd, task_id, origin).map_err(unavailable)?;
+        require_delivery_task_stem(task_id, &snapshot.stem)?;
+        serde_json::to_writer(output, &snapshot)?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeliveryReviewIntent {
+    review_id: String,
+    reviewer_identity: String,
+    requested_scope: Vec<String>,
+    requested_verification_scope: Vec<String>,
+    commit_range: String,
+    outcome: String,
+    evidence: String,
+    timestamp: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeliveryReviewPublication {
+    task_id: String,
+    task_stem: String,
+    revision: String,
+    origin: String,
+    pr_url: String,
+    intent: DeliveryReviewIntent,
+}
+
+// Internal host transport, not an MCP tool or an authentication boundary.
+// Tiber independently enforces the exact remote publication fence.
+fn publish_delivery_review(input: impl Read) -> io::Result<()> {
+    const MAX_INPUT: usize = 256 * 1024;
+    let invalid = || io::Error::other("delivery_review_input_invalid");
+    let mut bytes = Vec::new();
+    input.take((MAX_INPUT + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_INPUT {
+        return Err(invalid());
+    }
+    let publication: DeliveryReviewPublication =
+        serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    let DeliveryReviewPublication {
+        task_id,
+        task_stem,
+        revision,
+        origin,
+        pr_url,
+        intent,
+    } = publication;
+    if !valid_delivery_task_id(&task_id)
+        || !valid_delivery_review_id(&intent.review_id)
+        || intent.outcome != "clean"
+    {
+        return Err(invalid());
+    }
+    require_delivery_task_stem(&task_id, &task_stem)?;
+    let cwd = env::current_dir()?;
+    tiber_git::record_delivery_review_at(
+        &cwd,
+        tiber_git::ReviewPublicationFence {
+            origin: &origin,
+            revision: &revision,
+            task_stem: &task_stem,
+            pr_url: &pr_url,
+        },
+        &intent.review_id,
+        &intent.reviewer_identity,
+        &intent.requested_scope,
+        &intent.commit_range,
+        &intent.outcome,
+        &intent.evidence,
+        &intent.timestamp,
+        &intent.requested_verification_scope,
+    )
+    .map_err(|_| io::Error::other("delivery_review_publication_unconfirmed"))?;
+    Ok(())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeliveryPullLink {
+    task_id: String,
+    task_stem: String,
+    revision: String,
+    origin: String,
+    pr_url: String,
+}
+
+fn publish_delivery_pull_link(input: impl Read) -> io::Result<()> {
+    const MAX_INPUT: usize = 16 * 1024;
+    let invalid = || io::Error::other("delivery_pull_link_input_invalid");
+    let mut bytes = Vec::new();
+    input.take((MAX_INPUT + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_INPUT {
+        return Err(invalid());
+    }
+    let link: DeliveryPullLink = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if !valid_delivery_task_id(&link.task_id) {
+        return Err(invalid());
+    }
+    require_delivery_task_stem(&link.task_id, &link.task_stem)?;
+    tiber_git::link_delivery_pull_at(
+        &env::current_dir()?,
+        &link.origin,
+        &link.revision,
+        &link.task_stem,
+        &link.pr_url,
+    )
+    .map_err(|_| io::Error::other("delivery_pull_link_unconfirmed"))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DeliveryClosurePublication {
+    task_id: String,
+    task_stem: String,
+    revision: String,
+    origin: String,
+    pr_url: String,
+    candidate: String,
+    landed: String,
+}
+
+// Internal host transport. The operator driver verifies the forge and CI;
+// Tiber enforces its own publication fence and immutable completion policy.
+fn publish_delivery_closure(input: impl Read) -> io::Result<()> {
+    const MAX_INPUT: usize = 16 * 1024;
+    let invalid = || io::Error::other("delivery_closure_input_invalid");
+    let mut bytes = Vec::new();
+    input.take((MAX_INPUT + 1) as u64).read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_INPUT {
+        return Err(invalid());
+    }
+    let publication: DeliveryClosurePublication =
+        serde_json::from_slice(&bytes).map_err(|_| invalid())?;
+    if !valid_delivery_task_id(&publication.task_id) {
+        return Err(invalid());
+    }
+    require_delivery_task_stem(&publication.task_id, &publication.task_stem)?;
+    tiber_git::close_delivery_task_at(
+        &env::current_dir()?,
+        tiber_git::ReviewPublicationFence {
+            origin: &publication.origin,
+            revision: &publication.revision,
+            task_stem: &publication.task_stem,
+            pr_url: &publication.pr_url,
+        },
+        &publication.candidate,
+        &publication.landed,
+    )
+    .map_err(|_| io::Error::other("delivery_closure_publication_unconfirmed"))
+}
+
+fn require_delivery_task_stem(task_id: &str, stem: &str) -> io::Result<()> {
+    if !stem
+        .strip_prefix(task_id)
+        .is_some_and(|suffix| suffix.starts_with('-'))
+    {
+        return Err(io::Error::other("delivery_task_identity_mismatch"));
+    }
+    Ok(())
 }
 
 fn project_feature_root(cwd: &Path) -> Option<PathBuf> {
@@ -12353,10 +12573,48 @@ enum SetupHarness {
     Pi,
 }
 
+impl SetupHarness {
+    const fn review_key(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Pi => "pi",
+        }
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 enum LaunchMode {
     Mcp(ServiceSurface, SetupHarness),
     ProjectFeatures,
+    PublishDeliveryReview,
+    PublishDeliveryPullLink,
+    PublishDeliveryClosure,
+    AssertDeliveryCiRepair([String; 6]),
+    DeliveryTaskSnapshot {
+        task_id: String,
+        origin: String,
+        review_id: Option<String>,
+    },
+}
+
+fn valid_delivery_task_id(id: &str) -> bool {
+    let Some((date, key)) = id.split_once('-') else {
+        return false;
+    };
+    date.len() == 8
+        && date.bytes().all(|byte| byte.is_ascii_digit())
+        && key.len() == 4
+        && key
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+}
+
+fn valid_delivery_review_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':'))
 }
 
 impl LaunchMode {
@@ -12366,6 +12624,43 @@ impl LaunchMode {
             None => ServiceSurface::from_environment()
                 .map(|surface| Self::Mcp(surface, SetupHarness::Codex)),
             Some("--project-features") if arguments.next().is_none() => Ok(Self::ProjectFeatures),
+            Some("--publish-delivery-review") if arguments.next().is_none() => {
+                Ok(Self::PublishDeliveryReview)
+            }
+            Some("--publish-delivery-pull-link") if arguments.next().is_none() => {
+                Ok(Self::PublishDeliveryPullLink)
+            }
+            Some("--publish-delivery-closure") if arguments.next().is_none() => {
+                Ok(Self::PublishDeliveryClosure)
+            }
+            Some("--assert-delivery-ci-repair") => arguments
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+                .try_into()
+                .map(Self::AssertDeliveryCiRepair)
+                .map_err(|_| "development_system.delivery_ci_repair_arguments_invalid".to_string()),
+            Some("--delivery-task-snapshot") => {
+                match (
+                    arguments.next(),
+                    arguments.next(),
+                    arguments.next(),
+                    arguments.next(),
+                ) {
+                    (Some(id), Some(origin), review_id, None)
+                        if valid_delivery_task_id(id)
+                            && review_id.is_none_or(valid_delivery_review_id) =>
+                    {
+                        Ok(Self::DeliveryTaskSnapshot {
+                            task_id: id.to_owned(),
+                            origin: origin.to_owned(),
+                            review_id: review_id.map(str::to_owned),
+                        })
+                    }
+                    _ => Err(
+                        "development_system.delivery_task_snapshot_arguments_invalid".to_string(),
+                    ),
+                }
+            }
             Some("--service") => {
                 let name = arguments
                     .next()
@@ -12795,7 +13090,7 @@ impl ReviewCoordinator {
                             .get("state_ref")
                             .ok_or_else(|| "state_ref_required=true".to_string())?;
                         let state = self.resolve_reference_read_only(reference)?;
-                        let report = if name == "final_review.yield_report" {
+                        let mut report = if name == "final_review.yield_report" {
                             review_yield::report(&state)?
                         } else {
                             let evidence_ref = arguments
@@ -12804,6 +13099,14 @@ impl ReviewCoordinator {
                                 .ok_or_else(|| "evidence_ref_required=true".to_string())?;
                             review_yield::evidence(&state, evidence_ref)?
                         };
+                        if let Some(candidate) = arguments.get("expected_candidate") {
+                            if name != "final_review.evidence" {
+                                return Err("review_evidence_candidate_not_applicable=true".into());
+                            }
+                            require_review_evidence_candidate(&report, candidate)?;
+                            report["verified_candidate"] = candidate.clone();
+                        }
+                        report["state_ref"] = reference.clone();
                         Ok::<Value, String>(text_content(report.to_string()))
                     })();
                     return match result {
@@ -12883,7 +13186,9 @@ impl ReviewCoordinator {
                         Some(FinalReviewAdvanceIntent::SubmitIteration(intent)) => {
                             self.submit_review_iteration(&arguments, intent, now_epoch_seconds)
                         }
-                        None => call_tool_at(name, &arguments, now_epoch_seconds),
+                        None => {
+                            call_tool_at(name, &arguments, now_epoch_seconds, self.setup_harness)
+                        }
                     },
                 };
                 match tool_result {
@@ -13734,8 +14039,11 @@ impl ReviewCoordinator {
 
     fn plan_review(&mut self, arguments: &Value, now_epoch_seconds: u64) -> Result<Value, String> {
         let input = parse_plan_review_input(arguments, true)?;
-        let observation =
-            observe_review_plan_for(arguments, self.service_surface.review_persistence())?;
+        let observation = observe_review_plan_for(
+            arguments,
+            self.service_surface.review_persistence(),
+            self.setup_harness,
+        )?;
         let decision = plan_decision_from_observation(&input, now_epoch_seconds, &observation)?;
         let planned_state = decision.state.to_wire();
         let session_id = decision.state.identity.session_id.clone();
@@ -14357,7 +14665,7 @@ fn tools() -> Value {
         {
             "name": "final_review.evidence",
             "description": "Read exact persisted round or finding evidence using a reference from final_review.yield_report. Does not append review events or grant clean credit.",
-            "inputSchema": {"type":"object","properties":{"state_ref":state_reference_schema(),"evidence_ref":{"type":"string","minLength":1,"maxLength":128}},"required":["state_ref","evidence_ref"],"additionalProperties":false}
+            "inputSchema": {"type":"object","properties":{"state_ref":state_reference_schema(),"evidence_ref":{"type":"string","minLength":1,"maxLength":128},"expected_candidate":{"type":"string","pattern":"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"}},"required":["state_ref","evidence_ref"],"additionalProperties":false}
         },
         {
             "name": "final_review.pending_assignments",
@@ -14660,14 +14968,21 @@ fn shared_test_evidence_schema() -> Value {
     })
 }
 
-fn call_tool_at(name: &str, arguments: &Value, now_epoch_seconds: u64) -> Result<Value, String> {
+fn call_tool_at(
+    name: &str,
+    arguments: &Value,
+    now_epoch_seconds: u64,
+    harness: SetupHarness,
+) -> Result<Value, String> {
     match name {
         "final_review.plan" => Ok(text_content(plan_result_at(arguments, now_epoch_seconds)?)),
         "final_review.filter_findings" => Ok(text_content(filter_findings(arguments)?)),
         "final_review.confirm_split" => Ok(text_content(confirm_scope_split(arguments)?)),
         "final_review.clean_status" => Ok(text_content(clean_status(arguments))),
         "final_review.out_of_scope_report" => Ok(text_content(out_of_scope_report(arguments)?)),
-        "final_review.assess_risk" => Ok(text_content(risk_assessment_result(arguments)?)),
+        "final_review.assess_risk" => Ok(text_content(risk_assessment_result_for(
+            arguments, harness,
+        )?)),
         other => Err(format!("unsupported tool: {other}")),
     }
 }
@@ -16280,6 +16595,51 @@ fn resolve_baseline_commit(project_root: &Path, baseline_commit: &str) -> Result
     Ok(commit)
 }
 
+fn require_review_evidence_candidate(report: &Value, candidate: &Value) -> Result<(), String> {
+    let object_id = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .filter(|oid| valid_git_object_id(oid))
+            .map(str::to_owned)
+    };
+    let candidate = object_id(Some(candidate)).ok_or("review_evidence_candidate_invalid=true")?;
+    let snapshot = object_id(report.pointer("/round_evidence/scope/snapshot_commit"))
+        .ok_or("review_evidence_snapshot_required=true")?;
+    let project_root = report
+        .pointer("/round_evidence/scope/project_root")
+        .and_then(Value::as_str)
+        .map(Path::new)
+        .ok_or("review_evidence_root_required=true")?;
+    let args = |commit: &str| {
+        [
+            "rev-parse".to_owned(),
+            "--verify".to_owned(),
+            "--end-of-options".to_owned(),
+            format!("{commit}^{{tree}}"),
+        ]
+    };
+    let tree = git_text(
+        project_root,
+        &args(&candidate),
+        None,
+        None,
+        "review_candidate_tree",
+    )
+    .map_err(|_| "review_evidence_candidate_unavailable=true")?;
+    let snapshot_tree = snapshot_git_text(
+        project_root,
+        &args(&snapshot),
+        None,
+        None,
+        "review_snapshot_tree",
+    )
+    .map_err(|_| "review_evidence_snapshot_unavailable=true")?;
+    if tree != snapshot_tree || !valid_git_object_id(&tree) {
+        return Err("review_evidence_candidate_tree_mismatch=true".into());
+    }
+    Ok(())
+}
+
 fn create_scope_snapshot_commit(
     project_root: &Path,
     baseline_commit: &str,
@@ -16675,6 +17035,10 @@ fn normalized_split_lineage(lineage: Option<&Value>) -> Result<Value, String> {
 }
 
 fn risk_assessment_result(arguments: &Value) -> Result<String, String> {
+    risk_assessment_result_for(arguments, SetupHarness::Codex)
+}
+
+fn risk_assessment_result_for(arguments: &Value, harness: SetupHarness) -> Result<String, String> {
     let review_lifecycle = review_lifecycle(arguments)?;
     let split_lineage = split_lineage(arguments)?;
     let scope = match arguments.get("scope") {
@@ -16740,7 +17104,7 @@ fn risk_assessment_result(arguments: &Value) -> Result<String, String> {
         create_scope_snapshot_commit(Path::new(&project_root), &baseline_commit, &changed_files)?;
     let conditional_lenses = parse_conditional_lenses(arguments.get("conditional_lenses"))?;
     let review_dimensions = risk_dimensions(&conditional_lenses);
-    let (model_roles, _) = resolve_model_roles(arguments, &review_dimensions)?;
+    let (model_roles, _) = resolve_model_roles(arguments, &review_dimensions, harness)?;
     let session_id =
         match string_opt(arguments, "session_id").filter(|value| !value.trim().is_empty()) {
             Some(value) => {
@@ -25246,12 +25610,17 @@ fn parse_plan_scope_input(arguments: &Value) -> Result<PlanScopeInput, String> {
 }
 
 fn observe_review_plan(arguments: &Value) -> Result<ReviewPlanObservation, String> {
-    observe_review_plan_for(arguments, ReviewPersistence::WorkflowAuthority)
+    observe_review_plan_for(
+        arguments,
+        ReviewPersistence::WorkflowAuthority,
+        SetupHarness::Codex,
+    )
 }
 
 fn observe_review_plan_for(
     arguments: &Value,
     persistence: ReviewPersistence,
+    harness: SetupHarness,
 ) -> Result<ReviewPlanObservation, String> {
     let project_root = resolved_project_root_string(arguments)?;
     let report_database_path = durable_report_database_path_for(
@@ -25263,10 +25632,9 @@ fn observe_review_plan_for(
     )?
     .to_string_lossy()
     .to_string();
-    let harness = detect_harness(arguments);
-    let model_config = load_model_config(arguments, &harness)?;
+    let model_config = load_model_config(arguments, harness.review_key())?;
     let expected_risk_assignment = if arguments.get("risk_assessment").is_some() {
-        let payload: Value = serde_json::from_str(&risk_assessment_result(arguments)?)
+        let payload: Value = serde_json::from_str(&risk_assessment_result_for(arguments, harness)?)
             .map_err(|error| format!("risk_assessment_binding_parse_failed source={error}"))?;
         Some(parse_expected_plan_risk_assignment(
             payload
@@ -25279,7 +25647,7 @@ fn observe_review_plan_for(
     Ok(ReviewPlanObservation {
         project_root,
         report_database_path,
-        harness,
+        harness: harness.review_key().to_string(),
         model_config,
         expected_risk_assignment,
     })
@@ -25288,12 +25656,13 @@ fn observe_review_plan_for(
 fn resolve_model_roles(
     arguments: &Value,
     lenses: &[String],
+    harness: SetupHarness,
 ) -> Result<(ModelRoles, Value), String> {
-    let harness = detect_harness(arguments);
-    let config = load_model_config(arguments, &harness)?;
+    let harness = harness.review_key();
+    let config = load_model_config(arguments, harness)?;
     let conditional_lenses = parse_conditional_lenses(arguments.get("conditional_lenses"))?;
     let routing = parse_plan_model_routing_input(arguments)?;
-    resolve_model_roles_from_config(&routing, &conditional_lenses, lenses, &harness, &config)
+    resolve_model_roles_from_config(&routing, &conditional_lenses, lenses, harness, &config)
 }
 
 /// Pure model-routing decision used by the review functional core. Loading and
@@ -25720,7 +26089,7 @@ fn project_model_config(
             continue;
         }
 
-        if key == "codex" {
+        if matches!(key.as_str(), "codex" | "pi") {
             let Some(values) = value.as_table() else {
                 return Err(format!(
                     "model_config_harness_must_be_table path={} harness={key}",
@@ -25972,10 +26341,6 @@ fn normalize_config_path(path: &Path) -> Option<PathBuf> {
         }
     }
     Some(normalized)
-}
-
-fn detect_harness(_arguments: &Value) -> String {
-    "codex".to_string()
 }
 
 fn harness_model_defaults(_harness: &str) -> toml::value::Table {
@@ -28473,6 +28838,73 @@ lens_review = "gpt-6-astra"
         );
 
         let _ = fs::remove_dir_all(config_root);
+    }
+
+    #[test]
+    fn pi_service_uses_its_own_routes_for_scout_and_plan() {
+        let project_root = test_project_root("pi-service-routing");
+        let mut arguments = assessed_plan_arguments_for_diff_at_root(
+            "pi-service-routing",
+            "pi-service-routing-diff",
+            "low",
+            &[("correctness-behavior", "low")],
+            json!([]),
+            Some(&project_root),
+        );
+        fs::write(
+            project_root.join("pi-routes.toml"),
+            r#"
+[final_review.models.codex]
+pre_filter = "codex-scout"
+lens_review = "codex-lens"
+
+[final_review.models.pi]
+pre_filter = "pi-scout"
+lens_review = "pi-lens"
+"#,
+        )
+        .expect("fixture routes");
+        arguments["config_path"] = json!("pi-routes.toml");
+        // The launched service, not caller-supplied data, selects its routes.
+        arguments["harness"] = json!("codex");
+        let mut coordinator = ReviewCoordinator {
+            setup_harness: SetupHarness::Pi,
+            ..ReviewCoordinator::with_service_surface(ServiceSurface::PluginAdvisory)
+        };
+        let request = |tool, args: &Value| {
+            json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": tool, "arguments": args },
+            })
+        };
+        let result = |response: &Value| -> Value {
+            let body = response
+                .pointer("/result/content/0/text")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("{response}"));
+            serde_json::from_str(body).expect("JSON tool result")
+        };
+        let scout = result(
+            &coordinator
+                .handle_json_rpc(&request("final_review.assess_risk", &arguments))
+                .unwrap(),
+        );
+        assert_eq!(scout["assignments"][0]["model_role"], "pi-scout");
+        assert!(coordinator
+            .handle_json_rpc(&request("final_review.plan", &arguments))
+            .unwrap()["error"]
+            .is_object());
+        arguments["risk_assessment"]["caller_attestation"]["model_role"] = json!("pi-scout");
+        let plan = result(
+            &coordinator
+                .handle_json_rpc(&request("final_review.plan", &arguments))
+                .unwrap(),
+        );
+        assert_eq!(plan["model_roles"]["lens_review"], "pi-lens");
+        assert_eq!(
+            plan["model_role_sources"]["lens_review"],
+            "project_toml_config:pi"
+        );
     }
 
     #[test]
@@ -40261,6 +40693,7 @@ pre_filter = "project-pre"
         .expect("plan json");
         let state = plan["state"].clone();
         let mut finding_results = clean_lens_results_for(&state);
+        finding_results[0]["caller_attestation"]["exchange_sha256"] = json!("a".repeat(64));
         finding_results[0]["status"] = json!("findings");
         finding_results[0]["findings"] = json!([{
             "id": "finding-1",

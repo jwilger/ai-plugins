@@ -91,6 +91,17 @@ Default Codex marketplace installation installs both plugins; Pi does not.
    and project workflow rules using the scaffold guidance. Preserve intentional
    PR/MR and local-only choices; never silently convert their delivery mode.
 
+   For PR/MR projects, generate ready-by-default guidance. Creating a draft
+   or converting a ready request to draft requires the user's explicit
+   instruction in the current session for the specific PR/MR or head branch.
+   On existing projects, inspect `AGENTS.md` and any referenced workflow
+   rules for draft-first and return-to-draft instructions. Propose replacing
+   those instructions with the current policy and edit project guidance only
+   when authorized. If the old guidance conflicts with ready delivery, surface
+   the conflict and hold PR/MR publication until resolved. The draft policy
+   needs no new configuration key or migration. Upgrading or reconciling the
+   local guidance leaves existing PRs/MRs untouched.
+
    Customize include/exclude globs to actual or agreed planned paths and
    filetypes: account for monorepos, root files, colocated tests, multiple
    languages, scripts, fixtures and generated outputs. Avoid broad `src/**` or

@@ -82,6 +82,166 @@ fn preview(cwd: &Path, launch: &[&str], arguments: &Value) -> Value {
 }
 
 #[test]
+fn delivery_task_snapshot_requires_the_exact_task_and_remote() {
+    let root = repository();
+    let remote = TempDir::new().unwrap();
+    git(remote.path(), &["init", "--bare", "--quiet"]);
+    let origin = remote.path().to_str().unwrap();
+    git(root.path(), &["remote", "add", "origin", origin]);
+    git(root.path(), &["config", "user.name", "Fixture"]);
+    git(
+        root.path(),
+        &["config", "user.email", "fixture@example.invalid"],
+    );
+    git(root.path(), &["config", "commit.gpgsign", "false"]);
+    fs::write(root.path().join("README.md"), "fixture\n").unwrap();
+    let policy = root.path().join(".tiber.toml");
+    fs::write(&policy, "[final_review]\nminimum_clean_reviews = 2\n").unwrap();
+    git(root.path(), &["add", "README.md", ".tiber.toml"]);
+    git(root.path(), &["commit", "-m", "Fixture"]);
+    tiber_git::init_repository_at(root.path()).unwrap();
+    let task = tiber_git::create_task_at(root.path(), "Delivery snapshot fixture").unwrap();
+    tiber_git::transition_task_at(root.path(), &task.path, "in-progress").unwrap();
+    let stem = Path::new(&task.path).file_stem().unwrap().to_str().unwrap();
+    let (id, _) = stem.split_at(13);
+    let url = "https://github.com/fixture/review/pull/22";
+    let read = |task, remote| {
+        binary(root.path())
+            .args(["--delivery-task-snapshot", task, remote])
+            .output()
+            .unwrap()
+    };
+    let unlinked = read(id, origin);
+    assert!(unlinked.status.success(), "{unlinked:?}");
+    let snapshot: Value = serde_json::from_slice(&unlinked.stdout).unwrap();
+    assert!(snapshot["pr_url"].is_null());
+    let mut link = binary(root.path())
+        .arg("--publish-delivery-pull-link")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(
+        link.stdin.take().unwrap(),
+        &json!({
+            "task_id": id, "task_stem": stem, "revision": snapshot["revision"],
+            "origin": origin, "pr_url": url,
+        }),
+    )
+    .unwrap();
+    let linked = link.wait_with_output().unwrap();
+    assert!(linked.status.success(), "{linked:?}");
+    let result = read(id, origin);
+    assert!(result.status.success(), "{result:?}");
+    let snapshot: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(snapshot["pr_url"], url);
+    assert_eq!(snapshot["stem"], stem);
+    assert_eq!(snapshot["status"], "in-progress");
+    assert_eq!(snapshot["ci_recovery_hold"], false);
+    assert_eq!(snapshot["minimum_clean_reviews"], 2);
+    assert!(snapshot.get("origin").is_none());
+    fs::write(&policy, "[final_review]\nminimum_clean_reviews = 0\n").unwrap();
+    assert!(
+        !read(id, origin).status.success(),
+        "uncommitted policy reduction"
+    );
+    fs::write(&policy, "[final_review]\nminimum_clean_reviews = 2\n").unwrap();
+    let receipt = |review_id| {
+        binary(root.path())
+            .args(["--delivery-task-snapshot", id, origin, review_id])
+            .output()
+            .unwrap()
+    };
+    let missing = receipt("review-1");
+    assert!(missing.status.success(), "{missing:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&missing.stdout).unwrap(),
+        json!({
+            "task": snapshot,
+            "receipt": null,
+            "in_current_clean_streak": false,
+        })
+    );
+    let head = Command::new("git")
+        .current_dir(root.path())
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    assert!(head.status.success());
+    let head = std::str::from_utf8(&head.stdout).unwrap().trim();
+    let mut publication = json!({
+        "task_id": id, "task_stem": stem, "revision": snapshot["revision"],
+        "origin": origin, "pr_url": url,
+        "intent": {
+            "review_id": "review-1", "reviewer_identity": "independent-fixture",
+            "requested_scope": [":(literal)README.md"],
+            "requested_verification_scope": [":(literal)README.md"],
+            "commit_range": format!("{head}..{head}"), "outcome": "clean",
+            "evidence": "fixture evidence", "timestamp": "2026-11-26T12:00:00.000Z"
+        }
+    });
+    let publish = |payload: &Value| {
+        let mut child = binary(root.path())
+            .arg("--publish-delivery-review")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        serde_json::to_writer(child.stdin.take().unwrap(), payload).unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let wrong = "https://github.com/fixture/review/pull/21";
+    publication["pr_url"] = json!(wrong);
+    let rejected = publish(&publication);
+    assert!(!rejected.status.success());
+    assert!(!String::from_utf8_lossy(&rejected.stderr).contains(wrong));
+    publication["pr_url"] = json!(url);
+    let saved = publish(&publication);
+    assert!(saved.status.success(), "{saved:?}");
+    let observation = receipt("review-1");
+    assert!(observation.status.success(), "{observation:?}");
+    let observation: Value = serde_json::from_slice(&observation.stdout).unwrap();
+    assert_eq!(observation["receipt"]["evidence"], "fixture evidence");
+    assert_eq!(
+        observation["receipt"]["timestamp"],
+        publication["intent"]["timestamp"]
+    );
+    assert_eq!(
+        observation["receipt"]["reviewer_type"],
+        "independent-final-review"
+    );
+    assert_eq!(
+        observation["receipt"]["requested_scope"],
+        publication["intent"]["requested_scope"]
+    );
+    assert_eq!(
+        observation["receipt"]["requested_verification_scope"],
+        publication["intent"]["requested_verification_scope"]
+    );
+    assert_eq!(observation["in_current_clean_streak"], true);
+    assert_ne!(observation["task"]["revision"], snapshot["revision"]);
+    assert!(!publish(&publication).status.success(), "stale board fence");
+    publication["revision"] = observation["task"]["revision"].clone();
+    assert!(publish(&publication).status.success());
+    assert_eq!(
+        serde_json::from_slice::<Value>(&receipt("review-1").stdout).unwrap(),
+        observation,
+        "same receipt and board revision"
+    );
+    let invalid = receipt("--flag/path");
+    assert_eq!(invalid.status.code(), Some(2));
+    assert!(invalid.stdout.is_empty());
+    let wrong_origin = read(id, "https://example.invalid/unrelated.git");
+    assert!(!wrong_origin.status.success());
+    assert!(wrong_origin.stdout.is_empty());
+    let nickname = read("delivery-snapshot-fixture", origin);
+    assert_eq!(nickname.status.code(), Some(2));
+    assert!(nickname.stdout.is_empty());
+}
+
+#[test]
 fn pi_setup_ignores_codex_configuration_but_still_installs_approved_hooks() {
     let root = repository();
     let root = root.path();

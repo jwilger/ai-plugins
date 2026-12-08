@@ -381,9 +381,10 @@ fn close_from_trailers_rejects_reused_review_identity() {
     assert_success(repo.tiber(["create", "Protected delivery"]));
     assert_success(repo.tiber(["transition", "protected-delivery", "in-progress"]));
     fs::write(repo.path().join("delivery.txt"), "delivered\n").expect("write delivery file");
+    let mut published = None;
     for iteration in 1..=3 {
         let reviewer = format!("reviewer-{iteration}");
-        assert_success(repo.tiber([
+        let result = repo.tiber([
             "review",
             "protected-delivery",
             "--review-id",
@@ -408,7 +409,22 @@ fn close_from_trailers_rejects_reused_review_identity() {
             "verification.txt",
             "--verification-fingerprint",
             "auto",
-        ]));
+        ]);
+        let head = repo.git_output(["rev-parse", "tiber"]);
+        assert!(head.status.success());
+        if let Some(previous) = &published {
+            assert!(!result.status.success());
+            assert!(
+                String::from_utf8_lossy(&result.stderr).contains("tiber_final_review_id_conflict")
+            );
+            assert_eq!(
+                &head.stdout, previous,
+                "conflicting replay must not append an event"
+            );
+        } else {
+            assert_success(result);
+            published = Some(head.stdout);
+        }
     }
     repo.git(["add", "delivery.txt"]);
     repo.git([
@@ -425,10 +441,10 @@ fn close_from_trailers_rejects_reused_review_identity() {
     );
     let stderr = String::from_utf8(close.stderr).expect("stderr should be utf8");
     assert!(
-        stderr.contains("final_review_independence_incomplete")
+        stderr.contains("final_review_evidence_incomplete")
             && stderr.contains("delivery_blocked=true")
-            && stderr.contains("distinct_reviews=1"),
-        "stderr should identify the reused review identity: {stderr}"
+            && stderr.contains("clean=1"),
+        "closure must see only the original receipt: {stderr}"
     );
 }
 

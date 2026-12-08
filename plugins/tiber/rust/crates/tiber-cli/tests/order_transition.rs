@@ -44,12 +44,16 @@ fn dirty_worktree_after_review_does_not_reinterpret_the_reviewed_commit() {
 }
 
 #[test]
-fn whitespace_equivalent_review_identities_are_not_independent() {
+fn whitespace_equivalent_receipts_are_replayed_without_new_events() {
     let repo = TempRepo::initialized();
+    let origin = TempRepo::new();
+    origin.git(["init", "--bare"]);
+    repo.git(["remote", "add", "origin", origin.path().to_str().unwrap()]);
     enable_final_review_policy(&repo);
     assert_success(repo.tiber(["init"]));
     assert_success(repo.tiber(["create", "Reviewed work"]));
     assert_success(repo.tiber(["transition", "reviewed-work", "in-progress"]));
+    let mut published = None;
     for (review_id, reviewer) in [
         ("review-one", "reviewer-one"),
         (" review-one", " reviewer-one"),
@@ -81,6 +85,15 @@ fn whitespace_equivalent_review_identities_are_not_independent() {
             "--verification-fingerprint",
             "auto",
         ]));
+        let head = origin.git_output(["rev-parse", "refs/heads/tiber"]);
+        assert_success_ref(&head);
+        if let Some(previous) = &published {
+            assert_eq!(
+                &head.stdout, previous,
+                "exact replay must not append an event"
+            );
+        }
+        published = Some(head.stdout);
     }
 
     let completion = repo.tiber(["transition", "reviewed-work", "done"]);
@@ -88,11 +101,47 @@ fn whitespace_equivalent_review_identities_are_not_independent() {
     assert!(!completion.status.success());
     let stderr = String::from_utf8(completion.stderr).expect("stderr should be utf8");
     assert!(
-        stderr.contains("final_review_independence_incomplete")
-            && stderr.contains("distinct_reviewers=1")
-            && stderr.contains("distinct_reviews=1"),
+        stderr.contains("final_review_evidence_incomplete") && stderr.contains("clean=1"),
         "{stderr}"
     );
+}
+
+#[test]
+fn delivery_review_readback_distinguishes_missing_current_and_superseded_receipts() {
+    let repo = TempRepo::initialized();
+    let remote = TempRepo::new();
+    let origin = remote.path().to_str().unwrap();
+    remote.git(["init", "--bare"]);
+    repo.git(["remote", "add", "origin", origin]);
+    enable_final_review_policy(&repo);
+    assert_success(repo.tiber(["init"]));
+    assert_success(repo.tiber(["create", "Reviewed work"]));
+    assert_success(repo.tiber(["transition", "reviewed-work", "in-progress"]));
+    let readback = || {
+        tiber_git::delivery_review_snapshot_at(repo.path(), "reviewed-work", origin, "review-1")
+            .expect("pinned receipt observation")
+    };
+    let missing = readback();
+    assert!(missing.receipt.is_none());
+    assert!(!missing.in_current_clean_streak);
+
+    record_review(&repo, 1, "clean");
+    let current = readback();
+    assert_ne!(current.task.revision, missing.task.revision);
+    assert_eq!(current.task.status, "in-progress");
+    assert!(current.in_current_clean_streak);
+    let receipt = current.receipt.as_ref().expect("published review");
+    assert_eq!(receipt.reviewer_identity, "reviewer-1");
+    assert_eq!(receipt.requested_scope, ["README.md"]);
+    assert_eq!(receipt.scope, [":(literal)README.md"]);
+    assert_ne!(receipt.commit_range, "HEAD..HEAD");
+
+    record_review(&repo, 2, "finding");
+    let superseded = readback();
+    assert_ne!(superseded.task.revision, current.task.revision);
+    assert_eq!(superseded.receipt, current.receipt);
+    assert!(!superseded.in_current_clean_streak);
+    assert_eq!(readback().task.revision, superseded.task.revision);
 }
 
 #[test]

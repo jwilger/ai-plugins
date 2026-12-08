@@ -211,6 +211,17 @@ an identifiable stash, account for unpublished commits, restore with conflict
 recovery information, and resume only after terminal-success repair CI.
 Keep intentionally selected PR/MR and local-only guidance mode-specific.
 
+For PR/MR modes, document that an authorized initial branch push may precede
+review, with ready publication gated on independent review of the exact head.
+Opening a draft or converting to draft requires an explicit instruction in the
+current session for the specific PR/MR or its head branch. Before pushing a
+linked repair, verify auto-merge is off and enforced forge protections prevent
+the replacement head from inheriting stale approval, CI, or merge eligibility.
+Hold the push if any of those protections is unavailable or unverifiable.
+For existing PR/MR projects, locate any draft-first or return-to-draft guidance
+and propose reconciling it in the current instructions. Apply those edits only with
+authorization and hold PR/MR publication if a conflict remains.
+
 **Generated guardrail docs** — put engineering rules in `AGENTS.md` +
 `docs/rules/`, with links from `AGENTS.md`. Include only adopted requirements
 from the following full-profile recommendations:

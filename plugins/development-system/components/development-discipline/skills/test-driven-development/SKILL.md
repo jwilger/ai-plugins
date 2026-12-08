@@ -208,11 +208,12 @@ review and publish the verified repair with the already-authorized normal push.
 Then renew affected cumulative final review against the delivered repair through
 its diff-bound delta/reset protocol, preserving valid unaffected evidence under
 the recorded protocol. Final acceptance requires terminal-success CI on that
-exact reviewed SHA. In PR/MR mode, first return any ready request to draft
-and confirm the transition succeeded, even when auto-merge is already off.
-Only then disable auto-merge and confirm it is off; do not push if either
-safeguard fails. After pushing the source repair, renew affected full review
-before restoring ready status, auto-merge, or merge-queue eligibility.
+exact reviewed SHA. In PR/MR mode, converting to draft requires an explicit user
+instruction in this session for that specific request. Before
+pushing a repair, confirm auto-merge is off and verify enforced server-side
+protection prevents the replacement head inheriting stale approval, CI, or
+merge eligibility. Otherwise stop before pushing. After the repair, renew
+affected full review before enabling auto-merge or entering a merge queue.
 Local-only uses the same frequent signed local commit cadence and performs
 no remote mutation. An explicit no-commit restriction uses the exact reviewed
 no-commit snapshot instead. Remote readiness still waits for terminal CI success on
@@ -279,4 +280,4 @@ Commit small, coherent passing increments extremely frequently in every delivery
 
 In direct-to-trunk mode, use one checkout on the configured trunk branch and push directly to origin’s trunk. Do not create a branch, linked worktree, or parallel source checkout unless the user explicitly authorizes a different approach. Serialize mutable work in that checkout, including CI repair; read-only reviewers may inspect it. Use affected independent review for each increment rather than accumulating a completed local batch for one eventual publication review. Keep the immutable task-start baseline for final acceptance while recording each increment’s reviewed scope and exact identity separately.
 
-In PR/MR mode, authorized branch pushes and draft creation may precede full local review. Before updating any ready PR/MR, first return it to draft and confirm success, then disable auto-merge and confirm it is off. Stop if either safeguard fails. Current local multi-lens review is required before restoring readiness, enabling auto-merge, or entering the merge queue. Local-only work remains local and uses the authorized commit or no-commit evidence route. In all modes, source, dependency, baseline, scope, or conflict-resolution changes invalidate affected evidence; metadata-only changes require exact identity verification. Required remote CI follows push, and a failure preempts unrelated work through CI recovery. Neither passing CI nor forge approval substitutes for required independent review.
+In PR/MR mode, an authorized initial branch push may collect exact-SHA CI, but open a ready PR/MR only after current independent review passes for that exact candidate. Creating a draft or converting a ready request to draft requires an explicit instruction from the user in this session for that specific PR/MR. Before pushing a repair to a linked PR/MR, confirm auto-merge is off and verify enforced server-side protection prevents the replacement head from inheriting stale approval, CI, or merge eligibility. Stop before pushing if any protection is unavailable or unverifiable. During authorized delivery of an existing draft, honor any instruction in this session to keep that specific request in draft. Otherwise confirm the exact independently reviewed head before marking it ready, then re-read the PR and head. If readiness cannot be confirmed or the head changed, stop delivery; a changed head needs fresh review before arming or merging. The forge enforces merge rules. Renew affected review before enabling auto-merge or entering a merge queue. Local-only work remains local and uses the authorized commit or no-commit evidence route. In all modes, source, dependency, baseline, scope, or conflict-resolution changes invalidate affected evidence; metadata-only changes require exact identity verification. Required remote CI follows push, and a failure preempts unrelated work through CI recovery. Neither passing CI nor forge approval substitutes for required independent review.

@@ -95,7 +95,9 @@ Keep these boundaries explicit in both action and advisory responses:
   before describing any commit or push. For a substantive change, select
   `delivery-workflow` before the first preservation action. Preserve every green
   increment as a verified local checkpoint. Run terminal `final-review` before
-  trunk push or PR readiness; branch pushes and draft PRs may precede it.
+  trunk acceptance or opening a ready PR/MR; an authorized initial branch push
+  may precede PR review. A draft requires an explicit user instruction for
+  that specific PR/MR in this session.
   Recheck `delivery-workflow` for exact-SHA readiness after authorized push.
 - For answer or domain-review work that is not a completed-diff final review,
   skip `change-preflight`,

@@ -18,7 +18,7 @@ import tempfile
 
 
 PACKAGE = "pi-development-system"
-VERSION = "0.1.2"
+VERSION = "0.2.0"
 PLUGIN = "plugins/development-system/"
 BINARY = "development-discipline-mcp"
 REPOSITORY = "https://github.com/jwilger/ai-plugins"
@@ -34,10 +34,43 @@ lib/installed-binary.sh
 scripts/checkpoint-operations.mjs
 scripts/checkpoint-record.jq
 scripts/check-architecture-policy.mjs
+scripts/delivery-open-review.mjs
+scripts/delivery-closure.mjs
+scripts/delivery-ready-pull.mjs
+scripts/delivery-repair-push.mjs
+scripts/github-ready-creation.mjs
+scripts/github-auto-merge.mjs
+scripts/github-api.mjs
+scripts/github-delivery-policy.mjs
+scripts/github-legacy-readiness.mjs
+scripts/github-review-readback.mjs
+scripts/github-terminal-review.mjs
+scripts/review-assignment-journal.mjs
+scripts/review-coordinator-client.mjs
+scripts/review-source-evidence.mjs
+scripts/terminal-clean-evidence.mjs
+scripts/terminal-receipt-publication.mjs
+scripts/terminal-review-finalize.mjs
+scripts/terminal-review-input.mjs
+scripts/terminal-review-preflight.mjs
+scripts/terminal-review-receipts.mjs
+scripts/terminal-review-run.mjs
+scripts/terminal-review-scope.mjs
+scripts/terminal-review-step.mjs
+scripts/transition-local-checkpoint.sh
+scripts/write-local-checkpoint.sh
+components/development-discipline/scripts/final-review-scope-hash.sh
 schemas/project-config.schema.json
 pi/extension.ts
+pi/reviewer-process.mjs
+pi/reviewer-rpc.mjs
 pi/status.ts
+pi/terminal-review-assignment.mjs
+pi/terminal-review-command.ts
+pi/terminal-review-request.mjs
 pi/checkpoint-status/SKILL.md
+skills/delivery/SKILL.md
+components/babysit-pr/skills/babysit-pr/SKILL.md
 skills/setup/SKILL.md
 skills/engineering-standards/SKILL.md
 skills/engineering-standards/references/architecture-policy.md
@@ -49,7 +82,9 @@ skills/eval-case-reporting/SKILL.md
 skills/model-routing/SKILL.md
 skills/model-routing/references/runtime-mappings.md
 skills/development-workflow/references/checkpoint-operations.md
+components/development-discipline/skills/ci-failure-follow-up/SKILL.md
 components/development-discipline/skills/ci-failure-follow-up/references/trunk-wip-recovery.md
+components/development-discipline/skills/delivery-workflow/SKILL.md
 components/engineering-standards/skills/engineering-standards/SKILL.md
 components/engineering-standards/skills/scaffold/SKILL.md
 components/engineering-standards/skills/scaffold/references/playbook.md
