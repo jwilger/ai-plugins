@@ -502,6 +502,7 @@ metadata_fields() {
   git -C "$repo" push -q origin HEAD:refs/heads/main
   invoke push-readback '{"remote":"origin","ref":"refs/heads/main"}'
   accepted
+  earlier_success=$(ci_fields old-run success)
   invoke ci-register "$(ci_fields old-run running)"
   accepted
   invoke begin-edit "$(evidence_fields '{"causal_edit":"next fixture increment"}')"
@@ -522,6 +523,8 @@ metadata_fields() {
   accepted
   [ "$(jq -c '.ci.runs' <<<"$record")" = "$(jq -c '.ci.runs' <<<"$before")" ]
   [ "$(jq -r '.baseline_oid' <<<"$record")" = "$baseline" ]
+  invoke ci-observe "$earlier_success"
+  accepted
   git -C "$repo" commit --amend -qm 'test: docs: actual repair' -m 'Exercise checkpoint evidence.'
   invoke exact-verify-retry "$(evidence_fields)"
   accepted
@@ -1413,7 +1416,7 @@ compatibility_recovery() {
   invoke lightweight-review-pass "$(evidence_fields '{"route":"commit"}')"
   accepted
   git -C "$repo" add .
-  git -C "$repo" commit -qm filtered
+  git -C "$repo" commit -qm 'test: filtered' -m 'Exercise filtered source.'
   # Raw drift hidden by the clean filter must not inherit review credit.
   printf 'abX\n' >"$repo/new.clean"
   invoke commit-success "$(evidence_fields '{"mode":"local-only"}')"
@@ -1422,6 +1425,12 @@ compatibility_recovery() {
   invoke commit-success "$(evidence_fields '{"mode":"local-only"}')"
   accepted
   [ "$(jq -r '.source_sha256' <<<"$output")" = "$raw_source" ]
+  invoke exact-verify-fail "$(evidence_fields)"
+  accepted
+  invoke exact-verify-retry "$(evidence_fields)"
+  accepted
+  invoke exact-verify-pass "$(evidence_fields)"
+  accepted
 }
 
 submodule_fixture() {
@@ -2367,5 +2376,41 @@ legacy_publication_receipt() {
   sleep 1
   [ -f "$target.operations/cancel.check" ]
   [ ! -e "$MARKER" ]
+  [ "$(sha256sum "$target")" = "$before" ]
+}
+
+@test "legacy verification failure cannot grant retry credit to hidden source drift" {
+  committed
+  rm "$target.operations/op-3.json"
+  git -C "$repo" update-index --assume-unchanged source
+  echo drift >>"$repo/source"
+  invoke exact-verify-fail "$(evidence_fields)"
+  accepted
+  before=$(sha256sum "$target")
+  invoke exact-verify-retry "$(evidence_fields)"
+  [ "$status" -ne 0 ]
+  [ "$(sha256sum "$target")" = "$before" ]
+  git -C "$repo" show HEAD:source >"$repo/source"
+  workflow="$(dirname "$transition")/workflow.sh"
+  (cd "$repo" && "$workflow" status task) | jq -e '.available_operations | index("exact-verify-retry") != null'
+  invoke exact-verify-retry "$(evidence_fields)"
+  accepted
+  invoke exact-verify-pass "$(evidence_fields)"
+  accepted
+}
+
+@test "legacy verification failure cannot promote hidden drift by amending the commit" {
+  committed
+  rm "$target.operations/op-3.json"
+  git -C "$repo" update-index --assume-unchanged source
+  echo drift >>"$repo/source"
+  invoke exact-verify-fail "$(evidence_fields)"
+  accepted
+  before=$(sha256sum "$target")
+  git -C "$repo" update-index --no-assume-unchanged source
+  git -C "$repo" add source
+  git -C "$repo" commit --amend --no-edit -q
+  invoke exact-verify-retry "$(evidence_fields)"
+  [ "$status" -ne 0 ]
   [ "$(sha256sum "$target")" = "$before" ]
 }

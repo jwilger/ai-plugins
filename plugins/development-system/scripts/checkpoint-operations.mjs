@@ -533,6 +533,60 @@ function predecessor() {
   return { record, digest: recordDigest, context };
 }
 
+// Legacy submodule recovery can commit the observed child HEAD. All file
+// contents, modes and paths must still match the original candidate.
+function requireRepairTree(original, candidate) {
+  if (original === candidate) return;
+  const shape = (oid) =>
+    committedTree(git, oid).map(({ name, mode, oid }) => [
+      name.toString("hex"),
+      mode,
+      mode === "160000" ? null : oid,
+    ]);
+  requireThat(
+    equal(shape(original), shape(candidate)),
+    "exact verification repair changed the committed files",
+  );
+}
+
+// A failed check observes the worktree but cannot attest to its contents.
+// Follow retry receipts back to the reviewed commit, including old receipts.
+function reviewedCommitSource(context) {
+  if (context?.operation === "commit-success") return context.source_sha256;
+  if (!context) return null;
+  const history = new Map();
+  for (const name of fs.readdirSync(receipts)) {
+    if (!name.endsWith(".json")) continue;
+    const receipt = readJson(path.join(receipts, name));
+    history.set(receipt.record_sha256, receipt);
+  }
+  let cursor = context;
+  while (
+    [
+      "exact-verify-fail",
+      "exact-verify-retry",
+      "increment-review-metadata-failure",
+      "exact-verify-pass",
+      "ci-observe",
+      "ci-retry-diagnosis",
+    ].includes(cursor.operation)
+  ) {
+    const previous = history.get(cursor.record.predecessor_sha256);
+    if (
+      !previous ||
+      previous.record.generation !== cursor.record.generation - 1
+    )
+      return null;
+    if (cursor.operation === "exact-verify-retry")
+      requireRepairTree(
+        previous.record.snapshot.head_oid,
+        cursor.record.snapshot.head_oid,
+      );
+    cursor = previous;
+  }
+  return cursor.operation === "commit-success" ? cursor.source_sha256 : null;
+}
+
 function verifyRemote(remote, ref, head) {
   requireThat(
     ref.startsWith("refs/heads/"),
@@ -785,10 +839,12 @@ function workflowStatus() {
   if (retest) operations[action] = ["legacy-retest"];
   if (hookRecovery) operations[action] = ["hook-failure"];
   const legacyVerification =
-    !context &&
     mode &&
-    action === "verify-exact-commit" &&
-    equal(snapshotNow, record.snapshot);
+    equal(snapshotNow, record.snapshot) &&
+    ((!context && action === "verify-exact-commit") ||
+      (action === "repair-exact-identity-verification" &&
+        context &&
+        !reviewedCommitSource(context)));
   const blocked =
     !retest &&
     (!mode ||
@@ -1301,9 +1357,8 @@ async function prepare(operationId, operation, inputFile) {
       if (operation === "exact-verify-pass") {
         requireThat(
           record.delivery.commit_oid === identity.head_oid &&
-            (current.context
-              ? current.context.source_sha256 === source
-              : requireExactCandidate(identity.head_oid) === source),
+            (reviewedCommitSource(current.context) ??
+              requireExactCandidate(identity.head_oid)) === source,
           "exact verification requires matching commit evidence",
         );
         verifyCommit(identity.head_oid);
@@ -1326,10 +1381,15 @@ async function prepare(operationId, operation, inputFile) {
       requireThat(
         identity.tracked_sha256 === emptyHash &&
           identity.untracked_sha256 === emptyHash &&
-          current.context?.source_sha256 === source,
+          current.context &&
+          (identity.head_oid === current.record.snapshot.head_oid ||
+            current.context.source_sha256 === source) &&
+          (reviewedCommitSource(current.context) ??
+            requireExactCandidate(identity.head_oid)) === source,
         "exact verification repair changed source; recovery hold",
       );
       if (identity.head_oid !== current.record.snapshot.head_oid) {
+        requireRepairTree(current.record.snapshot.head_oid, identity.head_oid);
         requireThat(
           gitText(
             "-c",
