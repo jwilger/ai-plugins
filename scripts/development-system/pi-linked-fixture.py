@@ -194,13 +194,12 @@ def seed_linked_review(
         sequence += 1
 
     evidence = {"receipt_file": str(receipt), "command": "fixture verification"}
-    transition(
-        "initialize",
-        mode="pull-request",
-        causal_edit="Update synthetic source",
-        remote="origin",
-        ref="refs/heads/main",
-    )
+    initialized = json.loads(run(
+        ROOT / "plugins/development-system/scripts/workflow.sh",
+        "init", task, "pull-request", "Update synthetic source", "origin", "refs/heads/main",
+    ))
+    if initialized["checkpoint_id"] != task:
+        raise AssertionError("Checkpoint must be bound to the active Tiber task")
     if causal:
         source.write_text("synthetic failing implementation\n")
         transition("edit-pass", **evidence)

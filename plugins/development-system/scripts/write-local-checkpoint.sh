@@ -57,7 +57,34 @@ fi
 # Reconcile an interrupted operation before either public entry point advances.
 node "$script_root/checkpoint-operations.mjs" recover "$target"
 if $operation_mode; then
-  operation_result=$(node "$script_root/checkpoint-operations.mjs" prepare "$target" "$operation_id" "$operation" "$record_file")
+  prepare=(node "$script_root/checkpoint-operations.mjs" prepare "$target" "$operation_id" "$operation" "$record_file")
+  if [[ $operation == focused-check ]]; then
+    # Bash defers traps during a foreground command substitution. Wait on
+    # the supervisor explicitly so cancellation reaches its command group.
+    result_file=$(mktemp "$checkpoint_dir/.focused.XXXXXX")
+    trap 'rm -f -- "$result_file"' EXIT
+    supervisor=
+    cancelled=false
+    cancel_check() {
+      cancelled=true
+      [[ -n $supervisor ]] || return 0
+      trap '' INT TERM HUP
+      kill -TERM "$supervisor" 2>/dev/null || true
+      wait "$supervisor" || true
+      exit 3
+    }
+    trap cancel_check INT TERM HUP
+    "${prepare[@]}" >"$result_file" &
+    supervisor=$!
+    if $cancelled; then cancel_check; fi
+    wait "$supervisor"
+    trap - INT TERM HUP
+    operation_result=$(<"$result_file")
+    rm -f -- "$result_file"
+    trap - EXIT
+  else
+    operation_result=$("${prepare[@]}")
+  fi
   if [[ $(jq -r '.replayed' <<<"$operation_result") == true ]]; then
     jq -c '.receipt' <<<"$operation_result"
     exit 0

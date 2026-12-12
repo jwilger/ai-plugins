@@ -28,6 +28,7 @@ REVIEW_MODULES = {
     "skills/development-workflow/references/checkpoint-metadata.md",
     "skills/delivery/references/pi.md",
     "scripts/workflow.sh",
+    "scripts/record-checkpoint-failure.sh",
     "pi/reviewer-process.mjs",
     "pi/reviewer-rpc.mjs",
     "pi/terminal-review-assignment.mjs",

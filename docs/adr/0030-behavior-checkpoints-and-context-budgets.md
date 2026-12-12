@@ -17,3 +17,7 @@ Use the shared checkpoint writer and runtime for mechanical verification. Keep p
 ## Consequences
 
 Load exceptional procedures on demand. Run `python3 scripts/check-context-budgets.py` in marketplace validation. Its UTF-8 byte limits guard the public skill set, selected hot paths, Pi checkpoint instructions and agent definitions. Review budget increases against matched provider runs including loaded references and tool output. A smaller skill alone cannot demonstrate the 30% median input-token target. Check lost successes individually and preserve historical failure cases. Keep raw provider results local.
+
+## When to revisit
+
+Revisit shared checkpoint ownership if supported runtimes need incompatible evidence or repeated upgrades strand valid work. Reconsider context limits when matched runs show lost successes or increased total input from extra lookups.

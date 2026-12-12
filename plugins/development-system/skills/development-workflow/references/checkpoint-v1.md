@@ -1,6 +1,6 @@
 # Low-level checkpoint compatibility
 
-Use the validated local record under `$(git rev-parse --git-common-dir)/development-system/checkpoints/<checkpoint-id>.latest`. Retain existing IDs. For new work use `workflow.sh init`. Record that ID in every handoff. Use the bundled
+Use the validated local record under `$(git rev-parse --git-common-dir)/development-system/checkpoints/<checkpoint-id>.latest`. Retain existing IDs. For new work use `workflow.sh init` with the exact active Tiber ID when available. Record that ID in every handoff. Use the bundled
 `<plugin-root>/scripts/transition-local-checkpoint.sh CHECKPOINT_ID OPERATION_ID OPERATION INPUT_FILE`
 with the [typed operation contract](checkpoint-operations.md).
 Supply operation-specific evidence plus the expected successor generation and

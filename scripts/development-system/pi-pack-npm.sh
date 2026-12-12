@@ -32,6 +32,7 @@ plugin.json
 bin/development-system
 lib/installed-binary.sh
 scripts/workflow.sh
+scripts/record-checkpoint-failure.sh
 scripts/checkpoint-operations.mjs
 scripts/checkpoint-record.jq
 scripts/check-architecture-policy.mjs

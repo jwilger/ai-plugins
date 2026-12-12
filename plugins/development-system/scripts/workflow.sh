@@ -5,7 +5,12 @@ here=$(cd -- "$(dirname -- "$0")" && pwd -P)
 case "${1:-}" in
   init)
     [[ $# -eq 4 || $# -eq 6 ]] || exit 2
-    id=$(printf '%s\0%s' "$(git rev-parse --show-toplevel)" "$2" | sha256sum | cut -c1-32)
+    [[ -n $2 ]] || exit 2
+    if [[ $2 =~ ^[0-9]{8}-[a-z0-9]{4}$ ]]; then
+      id=$2
+    else
+      id=$(printf '%s\0%s' "$(git rev-parse --show-toplevel)" "$2" | sha256sum | cut -c1-32)
+    fi
     umask 077
     request=$(mktemp)
     trap 'rm -f -- "$request"' EXIT

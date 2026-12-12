@@ -27,7 +27,9 @@ no typed context or delivery record, rerun tests on the current source. Use
 `mode` when status offers it. Earlier receipts for the same task and
 baseline can veto a switch between remote and local-only delivery. This
 operation resets review credit. Repeat lightweight
-review and the required gates before committing. For other legacy states use
+review and the required gates before committing. At a legacy `verify-exact-commit` gate,
+`exact-verify-pass` requires fresh evidence, matching raw source and index,
+and verified commit policy before recording typed context. For other legacy states use
 the compatibility workflow to reconcile the missing evidence. Do not infer local-only from absent CI,
 reuse an unrelated historical receipt, or manufacture missing source evidence.
 

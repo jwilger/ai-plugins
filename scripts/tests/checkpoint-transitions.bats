@@ -688,6 +688,10 @@ ci_fields() {
   accepted
   invoke begin-edit "$(evidence_fields '{"causal_edit":"next approved increment"}')"
   accepted
+  workflow="$(dirname "$transition")/workflow.sh"
+  echo modified >>"$repo/source"
+  (cd "$repo" && "$workflow" status task) | jq -e '.available_operations | index("ci-observe")==null'
+  git -C "$repo" show HEAD:source >"$repo/source"
   invoke ci-observe "$(ci_fields outstanding failure)"
   accepted
   [ "$(jq -r '.ci.runs[-1].status' <<<"$record")" = failure ]
@@ -1379,6 +1383,7 @@ compatibility_recovery() {
   # typed receipt is deliberately absent, but the older initialize receipt stays.
   rm "$target.operations/op-1.json"
   compatibility_failure lightweight-review
+  (cd "$repo" && "$(dirname "$transition")/workflow.sh" status task) | jq -e '.hold and .available_operations==[]'
   before=$(sha256sum "$target")
   invoke edit-pass "$(evidence_fields)"
   [ "$status" -ne 0 ]
@@ -2279,8 +2284,88 @@ legacy_publication_receipt() {
   invoke ci-register "$(ci_fields outstanding running)"
   accepted
   workflow="$(dirname "$transition")/workflow.sh"
-  (cd "$repo" && "$workflow" status task) | jq -e '.available_operations | index("ci-register") != null and index("ci-observe") != null'
+  (cd "$repo" && "$workflow" status task) | jq -e '.available_operations | index("ci-register") != null and index("ci-observe") != null and index("terminal-review-remediation") != null'
   invoke ci-observe "$(ci_fields outstanding success)"
   accepted
   (cd "$repo" && "$workflow" status task) | jq -e '.available_operations | index("ci-register") != null and index("ci-observe") == null'
+}
+
+@test "workflow init preserves canonical Tiber ids for Pi review" {
+  workflow="$(dirname "$transition")/workflow.sh"
+  cd "$repo"
+  "$workflow" init 20261211-a1b2 local-only 'test behavior' | jq -e '.checkpoint_id=="20261211-a1b2"'
+  "$workflow" status 20261211-a1b2 | jq -e '.source_current'
+}
+
+@test "legacy exact verification reconciles signed HEAD but rejects hidden source drift" {
+  committed
+  rm "$target.operations/op-3.json"
+  workflow="$(dirname "$transition")/workflow.sh"
+  before=$(sha256sum "$target")
+  git -C "$repo" update-index --assume-unchanged source
+  echo drift >>"$repo/source"
+  invoke exact-verify-pass "$(evidence_fields)"
+  [ "$status" -ne 0 ]
+  [ "$(sha256sum "$target")" = "$before" ]
+  git -C "$repo" show HEAD:source >"$repo/source"
+  (cd "$repo" && "$workflow" status task) | jq -e '.hold==null and (.available_operations|index("exact-verify-pass")!=null)'
+  git -C "$repo" config --unset gpg.ssh.allowedSignersFile
+  invoke exact-verify-pass "$(evidence_fields)"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"signature verification failed"* ]]
+  configure_signing
+  invoke exact-verify-pass "$(evidence_fields)"
+  accepted
+  invoke local-delivery '{}'
+  accepted
+}
+
+@test "focused verification deadline holds credit and releases the lock even with inherited pipes" {
+  initialize
+  before=$(sha256sum "$target")
+  export DEVELOPMENT_SYSTEM_FOCUSED_TIMEOUT_MS=300
+  invoke focused-check '{"argv":["sh","-c","sleep 4 & exit 0"]}' hung
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"verification timed out"* ]]
+  [ "$(sha256sum "$target")" = "$before" ]
+  invoke focused-check '{"argv":["sh","-c","sleep 4 & exit 0"]}' hung
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"EEXIST"* ]]
+  invoke focused-check '{"argv":["true"]}'
+  accepted
+}
+
+@test "legacy verification never credits a replacement tree for the original signature" {
+  committed
+  rm "$target.operations/op-3.json"
+  before=$(sha256sum "$target")
+  git -C "$repo" replace HEAD "$baseline"
+  git -C "$repo" restore --source=HEAD --staged --worktree source
+  invoke exact-verify-pass "$(evidence_fields)"
+  [ "$status" -ne 0 ]
+  [ "$(sha256sum "$target")" = "$before" ]
+}
+
+@test "focused verification interruption terminates the command group without granting credit" {
+  initialize
+  before=$(sha256sum "$target")
+  export MARKER="$records/survived"
+  invoke focused-check '{"argv":["sh","-c","kill -TERM $PPID; sleep 0.5; touch $MARKER"]}'
+  [ "$status" -ne 0 ]
+  sleep 1
+  [ ! -e "$MARKER" ]
+  [ "$(sha256sum "$target")" = "$before" ]
+}
+
+@test "cancelling the public writer stops its focused check" {
+  initialize
+  before=$(sha256sum "$target")
+  export MARKER="$records/orphan"
+  jq -cn --arg predecessor "${before%% *}" '{expected_generation:1,expected_predecessor:$predecessor,argv:["sh","-c","kill -TERM $WRITER; sleep 0.5; touch $MARKER"]}' >"$records/cancel.json"
+  run bash -c 'cd "$1" && export WRITER=$$ && exec "$2" task cancel focused-check "$3"' _ "$repo" "$transition" "$records/cancel.json"
+  [ "$status" -ne 0 ]
+  sleep 1
+  [ -f "$target.operations/cancel.check" ]
+  [ ! -e "$MARKER" ]
+  [ "$(sha256sum "$target")" = "$before" ]
 }

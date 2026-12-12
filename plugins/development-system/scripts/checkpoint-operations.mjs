@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const scriptRoot = path.dirname(fileURLToPath(import.meta.url));
@@ -21,7 +21,7 @@ const nonblank = (value) => typeof value === "string" && /\S/u.test(value);
 const equal = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"));
 let repositoryRoot;
-let gitEnvironment;
+let gitEnvironment = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" };
 const git = (...argv) =>
   execFileSync("git", argv, {
     cwd: repositoryRoot,
@@ -601,6 +601,33 @@ const specs = {
   "terminal-review-remediation": [...evidenceKeys, "causal_repair"],
 };
 
+function requireExactCandidate(candidate) {
+  requireThat(
+    git(
+      "diff-index",
+      "--cached",
+      "--raw",
+      "--ignore-submodules=none",
+      candidate,
+      "--",
+    ).length === 0,
+    "terminal review requires the candidate's exact index",
+  );
+  // Compare raw files and child HEADs to the committed tree even if Git's
+  // clean filters or index flags would hide a worktree change.
+  const expected = crypto.createHash("sha256");
+  for (const entry of committedTree(git, candidate).sort((a, b) =>
+    Buffer.compare(a.name, b.name),
+  ))
+    pathDigestUpdate(expected, entry.name, entry);
+  const source = sourceIdentity(repositoryRoot, true);
+  requireThat(
+    source === expected.digest("hex"),
+    "live source differs from the committed candidate",
+  );
+  return source;
+}
+
 function verifyCommit(oid) {
   const result = spawnSync(
     "git",
@@ -692,8 +719,11 @@ function workflowStatus() {
     ],
     push: ["push-readback", "terminal-review-remediation"],
     complete: ["begin-edit"],
-    "register-exact-sha-ci-monitor": ["ci-register"],
-    "monitor-exact-sha-ci": ["ci-register"],
+    "register-exact-sha-ci-monitor": [
+      "ci-register",
+      "terminal-review-remediation",
+    ],
+    "monitor-exact-sha-ci": ["ci-register", "terminal-review-remediation"],
     "enter-ci-recovery": ["ci-recovery", "ci-retry-diagnosis"],
     "terminal-review": ["terminal-review-pass", "terminal-review-remediation"],
   };
@@ -724,6 +754,7 @@ function workflowStatus() {
     latest.set(JSON.stringify([run.provider, run.run_id]), run.status);
   }
   if (
+    unchanged &&
     [...latest.values()].some((status) =>
       ["queued", "running"].includes(status),
     )
@@ -753,16 +784,23 @@ function workflowStatus() {
     context?.source_sha256 !== source;
   if (retest) operations[action] = ["legacy-retest"];
   if (hookRecovery) operations[action] = ["hook-failure"];
+  const legacyVerification =
+    !context &&
+    mode &&
+    action === "verify-exact-commit" &&
+    equal(snapshotNow, record.snapshot);
   const blocked =
     !retest &&
-    !hookRecovery &&
-    !legacyIncrement &&
-    !unchanged &&
-    !(editing && snapshotNow.head_oid === record.snapshot.head_oid) &&
-    !(
-      (committing || action === "increment-review") &&
-      context?.source_sha256 === source
-    );
+    (!mode ||
+      (!legacyVerification &&
+        !hookRecovery &&
+        !legacyIncrement &&
+        !unchanged &&
+        !(editing && snapshotNow.head_oid === record.snapshot.head_oid) &&
+        !(
+          (committing || action === "increment-review") &&
+          context?.source_sha256 === source
+        )));
   if (action === "increment-review" && !unchanged && !legacyIncrement) {
     operations[action] = ["increment-review-metadata-failure"];
   }
@@ -795,7 +833,65 @@ function workflowStatus() {
   };
 }
 
-function prepare(operationId, operation, inputFile) {
+// Keep the deadline active until close, including pipes inherited by descendants.
+function focusedCheck(root, argv, timeout) {
+  return new Promise((resolve, reject) => {
+    const interrupted = () => stop("verification interrupted or unavailable");
+    const signals = ["SIGINT", "SIGTERM", "SIGHUP"];
+    for (const signal of signals) process.on(signal, interrupted);
+    const child = spawn(argv[0], argv.slice(1), {
+      cwd: root,
+      detached: true,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    const stdout = [],
+      stderr = [];
+    let size = 0,
+      done = false;
+    const timer = setTimeout(() => stop("verification timed out"), timeout);
+    function stop(message) {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      if (child.pid) {
+        try {
+          process.kill(-child.pid, "SIGKILL");
+        } catch (error) {
+          if (error.code !== "ESRCH") message += ": " + error.message;
+        }
+      }
+      child.stdout.destroy();
+      child.stderr.destroy();
+      reject(new Error(message));
+    }
+    child.on("error", interrupted);
+    for (const [stream, chunks] of [
+      [child.stdout, stdout],
+      [child.stderr, stderr],
+    ]) {
+      stream.on("error", interrupted);
+      stream.on("data", (chunk) => {
+        size += chunk.length;
+        if (size > 16 * 1024 * 1024) stop("verification output limit exceeded");
+        else chunks.push(chunk);
+      });
+    }
+    child.once("close", (status) => {
+      for (const signal of signals) process.off(signal, interrupted);
+      if (done) return;
+      if (!Number.isInteger(status)) return interrupted();
+      done = true;
+      clearTimeout(timer);
+      resolve({
+        status,
+        stdout: Buffer.concat(stdout),
+        stderr: Buffer.concat(stderr),
+      });
+    });
+  });
+}
+
+async function prepare(operationId, operation, inputFile) {
   requireThat(validId(operationId), "invalid operation id");
   const input = readJson(inputFile);
   requireThat(
@@ -1054,6 +1150,13 @@ function prepare(operationId, operation, inputFile) {
           "expected red or omit expect",
         );
         fs.mkdirSync(receipts, { recursive: true, mode: 0o700 });
+        const timeout = Number(
+          process.env.DEVELOPMENT_SYSTEM_FOCUSED_TIMEOUT_MS ?? 600000,
+        );
+        requireThat(
+          Number.isSafeInteger(timeout) && timeout > 0 && timeout <= 600000,
+          "invalid focused check timeout",
+        );
         const log = path.join(receipts, operationId + ".check");
         // Reserve this attempt before executing. An interrupted check is ambiguous.
         fs.writeFileSync(
@@ -1063,15 +1166,7 @@ function prepare(operationId, operation, inputFile) {
         );
         syncFile(log);
         syncFile(receipts);
-        const check = spawnSync(input.argv[0], input.argv.slice(1), {
-          cwd: root,
-          stdio: ["ignore", "pipe", "pipe"],
-          maxBuffer: 16 * 1024 * 1024,
-        });
-        requireThat(
-          !check.error && Number.isInteger(check.status),
-          "verification interrupted or unavailable",
-        );
+        const check = await focusedCheck(root, input.argv, timeout);
         requireThat(
           equal(identity, snapshot(root)) && sourceIdentity(root) === source,
           "source changed during verification",
@@ -1205,9 +1300,11 @@ function prepare(operationId, operation, inputFile) {
       requireSnapshot();
       if (operation === "exact-verify-pass") {
         requireThat(
-          current.context?.source_sha256 === source &&
-            record.delivery.commit_oid === identity.head_oid,
-          "exact verification requires typed commit evidence",
+          record.delivery.commit_oid === identity.head_oid &&
+            (current.context
+              ? current.context.source_sha256 === source
+              : requireExactCandidate(identity.head_oid) === source),
+          "exact verification requires matching commit evidence",
         );
         verifyCommit(identity.head_oid);
       }
@@ -1928,29 +2025,7 @@ function inspectTerminalReview(
       record.snapshot.untracked_sha256 === emptyHash,
     "terminal review requires a recorded clean candidate",
   );
-  requireThat(
-    git(
-      "diff-index",
-      "--cached",
-      "--raw",
-      "--ignore-submodules=none",
-      candidate,
-      "--",
-    ).length === 0,
-    "terminal review requires the candidate's exact index",
-  );
-  // Compare raw files and child HEADs to the committed tree even if Git's
-  // clean filters or index flags would hide a worktree change.
-  const expected = crypto.createHash("sha256");
-  for (const entry of committedTree(git, candidate).sort((a, b) =>
-    Buffer.compare(a.name, b.name),
-  ))
-    pathDigestUpdate(expected, entry.name, entry);
-  const source = sourceIdentity(repositoryRoot, true);
-  requireThat(
-    source === expected.digest("hex"),
-    "live source differs from the committed candidate",
-  );
+  const source = requireExactCandidate(candidate);
   const completion =
     operationId === undefined
       ? null
@@ -2110,7 +2185,7 @@ try {
       );
       break;
     case "prepare":
-      process.stdout.write(`${JSON.stringify(prepare(...args))}\n`);
+      process.stdout.write(`${JSON.stringify(await prepare(...args))}\n`);
       break;
     case "stage": {
       const receipt = JSON.parse(fs.readFileSync(0, "utf8"));
