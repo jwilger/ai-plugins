@@ -1,10 +1,10 @@
 // Internal derivation and receipt support. Only the shell writer owns the task
-// lock and publishes .latest; this module never runs tests, commits, or pushes.
+// lock and publishes .latest; this module never commits or pushes.
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import crypto from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const scriptRoot = path.dirname(fileURLToPath(import.meta.url));
@@ -552,6 +552,8 @@ const evidenceKeys = ["command", "receipt_file"];
 const specs = {
   initialize: ["mode", "causal_edit"],
   "begin-edit": [...evidenceKeys, "causal_edit"],
+  "focused-check": ["argv"],
+  "legacy-retest": [...evidenceKeys, "mode"],
   "edit-pass": evidenceKeys,
   "edit-fail": [...evidenceKeys, "failure_kind", "causal_repair"],
   "edit-invalid-test": [...evidenceKeys, "causal_repair"],
@@ -599,6 +601,200 @@ const specs = {
   "terminal-review-remediation": [...evidenceKeys, "causal_repair"],
 };
 
+function verifyCommit(oid) {
+  const result = spawnSync(
+    "git",
+    ["--no-replace-objects", "verify-commit", oid],
+    { cwd: repositoryRoot },
+  );
+  requireThat(
+    result.status === 0,
+    "commit policy: signature verification failed",
+  );
+  const message = git(
+    "--no-replace-objects",
+    "show",
+    "-s",
+    "--no-show-signature",
+    "--format=%B",
+    oid,
+  ).toString("utf8");
+  requireThat(
+    /^[a-z][a-z0-9-]*(?:\([^()\r\n]+\))?!?: \S[^\r\n]*\r?\n\r?\n/u.test(
+      message,
+    ),
+    "commit policy: expected Conventional Commit and blank line",
+  );
+  const body = message.split("\n").slice(2);
+  requireThat(
+    !/^\s*(?:co-authored-by|ai-(?:assisted|authored|generated)-by)\s*:/imu.test(
+      message,
+    ),
+    "commit policy: attribution prohibited",
+  );
+  requireThat(
+    body.some((line) => nonblank(line) && !/^\s*[\w-]+:\s/u.test(line)),
+    "commit policy: missing rationale body",
+  );
+}
+
+function needsLegacyRetest({ record, context }) {
+  return (
+    !context &&
+    !record.delivery &&
+    record.state === "passing-awaiting-gates-or-review" &&
+    [
+      "lightweight-review",
+      "commit-through-pre-commit-hook",
+      "fast-gate",
+      "commit-or-record-local-snapshot",
+    ].includes(record.next_action)
+  );
+}
+
+function workflowStatus() {
+  repositoryRoot = gitText("rev-parse", "--show-toplevel");
+  const current = predecessor();
+  requireThat(
+    current && !fs.existsSync(pending),
+    "missing checkpoint or pending publication",
+  );
+  const { record, context } = current;
+  const snapshotNow = snapshot(repositoryRoot);
+  const source = sourceIdentity(repositoryRoot);
+  const unchanged =
+    equal(snapshotNow, record.snapshot) && source === context?.source_sha256;
+  const action = record.next_action.split(":")[0];
+  const operations = {
+    "causal-edit": [
+      "focused-check",
+      "edit-pass",
+      "edit-fail",
+      "edit-invalid-test",
+    ],
+    "rewrite-invalid-test": ["focused-check", "edit-invalid-test", "edit-fail"],
+    "lightweight-review": [
+      "lightweight-review-pass",
+      "lightweight-review-fail",
+    ],
+    "fast-gate": ["fast-gate-pass", "fast-gate-fail"],
+    "commit-through-pre-commit-hook": ["commit-success", "hook-failure"],
+    "commit-or-record-local-snapshot": [
+      "commit-success",
+      "local-snapshot-delivery",
+    ],
+    "verify-exact-commit": ["exact-verify-pass", "exact-verify-fail"],
+    "repair-exact-identity-verification": ["exact-verify-retry"],
+    "record-local-delivery": ["local-delivery"],
+    "increment-review": [
+      "increment-review-pass",
+      "terminal-review-remediation",
+    ],
+    push: ["push-readback", "terminal-review-remediation"],
+    complete: ["begin-edit"],
+    "register-exact-sha-ci-monitor": ["ci-register"],
+    "monitor-exact-sha-ci": ["ci-register"],
+    "enter-ci-recovery": ["ci-recovery", "ci-retry-diagnosis"],
+    "terminal-review": ["terminal-review-pass", "terminal-review-remediation"],
+  };
+  for (const gate of [
+    "increment-review",
+    "push",
+    "register-exact-sha-ci-monitor",
+    "monitor-exact-sha-ci",
+    "terminal-review",
+  ]) {
+    operations[gate].push("begin-edit");
+  }
+  const mode = context?.delivery_mode ?? record.delivery?.mode;
+  if (record.state === "committed" && mode === "direct-to-trunk") {
+    if (
+      action === "terminal-review" ||
+      (action === "push" && !record.gates.increment_review_receipt)
+    ) {
+      operations[action] = operations["increment-review"];
+    } else if (action === "increment-review") {
+      operations[action].push("increment-review-metadata-failure");
+    }
+  } else if (action === "terminal-review" && mode !== "local-only") {
+    operations[action].push("ci-register");
+  }
+  const latest = new Map();
+  for (const run of record.ci.runs) {
+    latest.set(JSON.stringify([run.provider, run.run_id]), run.status);
+  }
+  if (
+    [...latest.values()].some((status) =>
+      ["queued", "running"].includes(status),
+    )
+  ) {
+    operations[action]?.push("ci-observe");
+  }
+  const editing = ["causal-edit", "rewrite-invalid-test"].includes(action);
+  const committing =
+    action.startsWith("commit-") ||
+    action === "repair-exact-identity-verification";
+  const legacyIncrement =
+    !context &&
+    operations[action] === operations["increment-review"] &&
+    mode === "direct-to-trunk" &&
+    equal(snapshotNow, record.snapshot);
+  if (legacyIncrement)
+    operations[action] = [
+      "increment-review-pass",
+      "terminal-review-remediation",
+    ];
+  const sameHead = snapshotNow.head_oid === record.snapshot.head_oid;
+  const retest = sameHead && needsLegacyRetest(current);
+  const hookRecovery =
+    sameHead &&
+    mode &&
+    action === "commit-through-pre-commit-hook" &&
+    context?.source_sha256 !== source;
+  if (retest) operations[action] = ["legacy-retest"];
+  if (hookRecovery) operations[action] = ["hook-failure"];
+  const blocked =
+    !retest &&
+    !hookRecovery &&
+    !legacyIncrement &&
+    !unchanged &&
+    !(editing && snapshotNow.head_oid === record.snapshot.head_oid) &&
+    !(
+      (committing || action === "increment-review") &&
+      context?.source_sha256 === source
+    );
+  if (action === "increment-review" && !unchanged && !legacyIncrement) {
+    operations[action] = ["increment-review-metadata-failure"];
+  }
+  const reviews = {};
+  for (const scope of ["increment", "terminal"]) {
+    const receipt = record.gates[scope + "_review_receipt"];
+    reviews[scope] = !receipt
+      ? "missing"
+      : unchanged &&
+          receipt.source_sha256 === source &&
+          receipt.head_oid === snapshotNow.head_oid &&
+          receipt.baseline_oid === record.baseline_oid &&
+          (scope === "increment" || receipt.scope === "final-acceptance")
+        ? "current"
+        : "renew";
+  }
+  requireThat(
+    !fs.existsSync(pending) &&
+      digest(fs.readFileSync(target)) === current.digest,
+    "checkpoint changed during inspection",
+  );
+  return {
+    next_action: record.next_action,
+    expected_generation: record.generation + 1,
+    expected_predecessor: current.digest,
+    source_current: unchanged,
+    reviews,
+    hold: blocked ? "reconcile source or legacy evidence" : null,
+    available_operations: blocked ? [] : (operations[action] ?? []),
+  };
+}
+
 function prepare(operationId, operation, inputFile) {
   requireThat(validId(operationId), "invalid operation id");
   const input = readJson(inputFile);
@@ -611,11 +807,13 @@ function prepare(operationId, operation, inputFile) {
     (Object.hasOwn(input, "expected_ref") ||
       Object.hasOwn(input, "expected_source_sha256"));
   const keys =
-    operation === "initialize" && input.mode !== "local-only"
-      ? [...specs.initialize, "remote", "ref"]
-      : guardedReview
-        ? [...evidenceKeys, "expected_ref", "expected_source_sha256"]
-        : specs[operation];
+    operation === "focused-check" && Object.hasOwn(input, "expect")
+      ? ["argv", "expect"]
+      : operation === "initialize" && input.mode !== "local-only"
+        ? [...specs.initialize, "remote", "ref"]
+        : guardedReview
+          ? [...evidenceKeys, "expected_ref", "expected_source_sha256"]
+          : specs[operation];
   requireThat(
     keys !== undefined || operation === "read",
     "unknown checkpoint operation",
@@ -654,7 +852,8 @@ function prepare(operationId, operation, inputFile) {
     "invalid expected predecessor",
   );
   for (const key of keys)
-    requireThat(nonblank(input[key]), `${key} must be nonblank`);
+    if (key !== "argv")
+      requireThat(nonblank(input[key]), `${key} must be nonblank`);
   const current = predecessor();
   requireThat(
     input.expected_generation ===
@@ -753,9 +952,23 @@ function prepare(operationId, operation, inputFile) {
     current?.context?.delivery_mode ?? current?.record.delivery?.mode;
   requireThat(
     !current ||
+      (operation === "legacy-retest" && needsLegacyRetest(current)) ||
       ["local-only", "direct-to-trunk", "pull-request"].includes(previousMode),
     "delivery mode is unknown; continue with the compatibility full-record workflow and explicitly reconcile legacy delivery and review evidence before typed continuation",
   );
+  // Historical receipts may veto a conflicting migration, never grant credit.
+  if (operation === "legacy-retest" && fs.existsSync(receipts)) {
+    for (const entry of fs.readdirSync(receipts)) {
+      if (!entry.endsWith(".json")) continue;
+      const prior = readJson(path.join(receipts, entry));
+      if (prior.record.baseline_oid !== current.record.baseline_oid) continue;
+      if (!prior.delivery_mode) continue;
+      requireThat(
+        (prior.delivery_mode === "local-only") === (mode === "local-only"),
+        "legacy retest conflicts with retained delivery family",
+      );
+    }
+  }
   if (input.mode && previousMode)
     requireThat(
       input.mode === previousMode ||
@@ -817,15 +1030,83 @@ function prepare(operationId, operation, inputFile) {
       record.ci.terminal_success_run_id = null;
       record.next_action = `causal-edit: ${input.causal_edit}`;
       break;
+    case "focused-check":
+    case "legacy-retest":
     case "edit-pass":
     case "edit-fail":
     case "edit-invalid-test":
       requireThat(
-        /^(causal-edit|rewrite-invalid-test): \S/u.test(action ?? ""),
+        operation === "legacy-retest"
+          ? needsLegacyRetest(current)
+          : /^(causal-edit|rewrite-invalid-test): \S/u.test(action ?? ""),
         "edit result requires a pending causal edit",
       );
       requireHead();
-      if (operation !== "edit-pass")
+      if (operation === "focused-check") {
+        requireThat(
+          Array.isArray(input.argv) &&
+            input.argv.length > 0 &&
+            input.argv.every(nonblank),
+          "expected explicit verification argv",
+        );
+        requireThat(
+          input.expect === undefined || input.expect === "red",
+          "expected red or omit expect",
+        );
+        fs.mkdirSync(receipts, { recursive: true, mode: 0o700 });
+        const log = path.join(receipts, operationId + ".check");
+        // Reserve this attempt before executing. An interrupted check is ambiguous.
+        fs.writeFileSync(
+          log,
+          JSON.stringify({ requestDigest, source }) + "\n",
+          { flag: "wx", mode: 0o600 },
+        );
+        syncFile(log);
+        syncFile(receipts);
+        const check = spawnSync(input.argv[0], input.argv.slice(1), {
+          cwd: root,
+          stdio: ["ignore", "pipe", "pipe"],
+          maxBuffer: 16 * 1024 * 1024,
+        });
+        requireThat(
+          !check.error && Number.isInteger(check.status),
+          "verification interrupted or unavailable",
+        );
+        requireThat(
+          equal(identity, snapshot(root)) && sourceIdentity(root) === source,
+          "source changed during verification",
+        );
+        const bytes = Buffer.concat([
+          Buffer.from(
+            JSON.stringify({
+              requestDigest,
+              argv: input.argv,
+              exit: check.status,
+              source,
+            }) + "\n",
+          ),
+          check.stdout,
+          check.stderr,
+        ]);
+        fs.writeFileSync(log, bytes, { flag: "r+" });
+        syncFile(log);
+        evidence = log + " sha256=" + digest(bytes);
+        input.command = JSON.stringify(input.argv);
+        if (
+          check.status !== 0 ||
+          input.expect === "red" ||
+          action.startsWith("rewrite-invalid-test:")
+        ) {
+          input.causal_repair =
+            "inspect focused check evidence and correct the failing behavior";
+          failGate(
+            check.status === 0 ? "invalid-test" : "focused-check",
+            check.status === 0,
+          );
+          break;
+        }
+      }
+      if (!["legacy-retest", "edit-pass", "focused-check"].includes(operation))
         failGate(
           operation === "edit-invalid-test"
             ? "invalid-test"
@@ -922,6 +1203,14 @@ function prepare(operationId, operation, inputFile) {
     case "exact-verify-fail":
       requireAction("verify-exact-commit");
       requireSnapshot();
+      if (operation === "exact-verify-pass") {
+        requireThat(
+          current.context?.source_sha256 === source &&
+            record.delivery.commit_oid === identity.head_oid,
+          "exact verification requires typed commit evidence",
+        );
+        verifyCommit(identity.head_oid);
+      }
       record.gates.exact_identity_verification_receipt = {
         receipt_ref: evidence,
         outcome: operation === "exact-verify-pass" ? "pass" : "fail",
@@ -1009,6 +1298,7 @@ function prepare(operationId, operation, inputFile) {
               record.baseline_oid),
         "trunk push requires current independent increment review evidence",
       );
+      verifyCommit(identity.head_oid);
       verifyRemote(input.remote, input.ref, identity.head_oid);
       record.state = "pushed-or-delivery-mode-equivalent";
       record.delivery.pushed_oid = identity.head_oid;
@@ -1314,6 +1604,7 @@ function prepare(operationId, operation, inputFile) {
         record.state === "committed" && mode === "direct-to-trunk",
         "increment review requires a verified trunk publication candidate",
       );
+      verifyCommit(identity.head_oid);
       delete record.gates.terminal_review_receipt;
       record.gates.increment_review_receipt = {
         receipt_ref: evidence,
@@ -1778,6 +2069,9 @@ try {
           ),
         )}\n`,
       );
+      break;
+    case "workflow-status":
+      process.stdout.write(JSON.stringify(workflowStatus()) + "\n");
       break;
     case "status":
       process.stdout.write(

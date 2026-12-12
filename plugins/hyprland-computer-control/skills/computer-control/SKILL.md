@@ -14,15 +14,7 @@ report that boundary and do not invent keyboard JSON or fall back to raw `wtype`
 even if Voxtype installed it. A separately authorized application API or typing
 workflow is outside this bundled adapter.
 
-When explaining setup, give the practical dependency mapping without making
-configuration changes: a matching adapter package belongs in `home.packages`
-when using Home Manager, and `hyprctl` must match the running host compositor.
-The Nix recipe supplies grim, Python, and Wayland libraries. Noctalia is an
-optional desktop shell, not the input backend; its presence does not supply the
-adapter or prove access. In the source T14 configuration, Noctalia supplies grim
-and Voxtype supplies wtype; neither shell nor typing tool is required here.
-Keep each host's configured `CODEX_HOME` and authentication isolated. Explain
-required setup as a proposal when installation/activation is not authorized.
+See [host setup](references/setup.md) for dependency questions. Each action attempt consumes the observation, including uncertain attempts. Report partial effects explicitly. Cleanup attempts a release, but a disconnect can prevent delivery. Neither rollback nor exactly-once execution is guaranteed.
 
 1. Confirm the owner authorized the target window and specific task, including
    capture. Coordinate desktop use; stop if the owner resumes input or the target
@@ -55,8 +47,3 @@ activewindow`. If it is not the intended target, ask the owner to focus it;
    stable. Never edit timestamps, suppress checks, invoke the raw helper, or
    substitute unguarded input tools. Report completed actions and remaining
    uncertainty, then remove task artifacts when no longer needed.
-
-Earlier guarded `wtype` experiments were separate and are not bundled. Do not
-copy credentials or assume plugin loading proves native Computer Use, cloud,
-dot, or voice connectivity. Host-specific home-directory examples in the README
-are examples, not universal setup requirements.

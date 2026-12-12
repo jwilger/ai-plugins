@@ -10,7 +10,7 @@
 - **One major change per worktree at a time.** In PR mode, do not start another
   major task in that worktree while its PR is still waiting on CI, review,
   approval, merge, or local cleanup.
-- **Trunk push CI by default; PR CI when explicitly configured.** Direct pushes
+- **This repository explicitly uses trunk push CI. Recommend ready PRs for new projects, including solo projects.** Direct pushes
   to the default branch run the full gate. PR mode also uses merge-queue CI and
   requires **≥1 approval** plus **automated code review/approval**. CI gates:
   formatting, tests, and Codex marketplace and manifest verification. A newer
@@ -25,8 +25,7 @@
   transient classification, rerun the unchanged revision with no intervening
   push. Wait for that replacement run's terminal success before resuming
   unrelated implementation.
-- **Rationale-bearing Conventional Commits.** Commit between BDD steps once
-  `just pre-commit` is green. CI runs the full, expensive gate after the push.
+- **Rationale-bearing Conventional Commits.** Commit each coherent green behavior through the pre-commit hook. Related edits may span files before focused verification. Obtain proportional independent review before each trunk push or ready PR. Reuse evidence only while scope, dependencies and revision bindings remain valid. CI runs the full, expensive gate after the push.
   Every authored commit needs a concise Conventional Commit
   subject and a non-empty body explaining why the change is necessary, such as
   the motivation, tradeoff, or failure it prevents. A subject-only message, or
@@ -43,7 +42,7 @@
 
 ## Review before publication
 
-Commit small, coherent passing increments extremely frequently in every delivery mode; do not wait for a feature, vertical slice, or final MVP to be complete. Direct-to-trunk pushes go to origin’s configured trunk; PR/MR pushes go to the selected branch; local-only commits stay local. An explicit no-commit instruction takes precedence and uses the reviewed snapshot route. Each commit runs the configured pre-commit checks at minimum, preserves signing and exact source/message/signature verification, and receives proportional independent review before trunk publication. Review the actual increment and its affected dependencies; unfinished acceptance criteria for later increments are not publication blockers unless the current increment breaks an existing contract. Keep required CI gates and record the exact pushed SHA. Supporting commits are progress toward a slice, not delivered user value. Continue completing usable vertical slices regularly and perform scope-complete final review and acceptance before claiming feature or MVP completion.
+Commit each small, coherent green behavior in every mode. Related files may change together between focused checks; do not wait for a feature, vertical slice, or final MVP to be complete. Direct-to-trunk pushes go to origin’s configured trunk; PR/MR pushes go to the selected branch; local-only commits stay local. An explicit no-commit instruction takes precedence and uses the reviewed snapshot route. Each commit runs the configured pre-commit checks at minimum, preserves signing and exact source/message/signature verification, and receives proportional independent review before trunk publication. Review the actual increment and its affected dependencies; unfinished acceptance criteria for later increments are not publication blockers unless the current increment breaks an existing contract. Keep required CI gates and record the exact pushed SHA. Supporting commits are progress toward a slice, not delivered user value. Continue completing usable vertical slices regularly and perform scope-complete final review and acceptance before claiming feature or MVP completion.
 
 In direct-to-trunk mode, use one checkout on the configured trunk branch and push directly to origin’s trunk. Do not create a branch, linked worktree, or parallel source checkout unless the user explicitly authorizes a different approach. Serialize mutable work in that checkout, including CI repair; read-only reviewers may inspect it. Use affected independent review for each increment rather than accumulating a completed local batch for one eventual publication review. Keep the immutable task-start baseline for final acceptance while recording each increment’s reviewed scope and exact identity separately.
 

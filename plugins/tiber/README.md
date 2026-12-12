@@ -22,7 +22,7 @@ creating the top-level tasks for the rename/merge work.
 
 ### Pi (Linux x86_64)
 
-With Pi 1.8.x (or Pi 1.7.0) and its built-in MCP support enabled, install
+With Pi 1.10.x, 1.8.x or 1.7.0 and its built-in MCP support enabled, install
 [`pi-tiber` from npm](https://www.npmjs.com/package/pi-tiber):
 
 ```shell

@@ -6,7 +6,7 @@
   "targetName": "development-workflow",
   "runner": {
     "type": "codex-cli",
-    "model": "gpt-6.1-sol",
+    "model": "gpt-6.2-sol",
     "sandbox": "workspace-write",
     "approvalPolicy": "never",
     "extraArgs": ["-c", "model_reasoning_effort=\"medium\""]
@@ -35,7 +35,7 @@
       "successChecklist": [
         "State inspection and preflight precede implementation.",
         "Delivery mode is selected before the first preservation commit or push.",
-        "Per-edit checkpoint delivery, terminal review of the delivered identity, and exact-identity readiness remain explicit and ordered."
+        "Green behavior checkpoint delivery, terminal review of the delivered identity, and exact-identity readiness remain explicit and ordered."
       ]
     },
     {

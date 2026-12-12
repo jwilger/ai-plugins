@@ -827,7 +827,7 @@ def main():
         "--pi-package",
         type=Path,
         required=True,
-        help="installed Pi package root (contains dist/cli.js)",
+        help="installed Pi package root (contains dist/bundle/cli.js)",
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument(

@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Existing Development System native release tag with Pi 1.8 support
+        description: Existing Development System native release tag with Pi 1.10 support
         required: true
         type: string
       publish:
@@ -100,7 +100,7 @@ jobs:
           [ "$filename" = "pi-development-system-$version.tgz" ]
           digest=$(sha256sum "$tarball"); digest=${digest%% *}
           npm install --prefix "$RUNNER_TEMP/pi" --no-audit --no-fund \
-            --ignore-scripts @earendil-works/pi-coding-agent@1.8.0
+            --ignore-scripts @earendil-works/pi-coding-agent@1.10.0
           export PATH="$RUNNER_TEMP/pi/node_modules/.bin:$PATH"
           python3 scripts/development-system/pi-smoke.py --npm-tarball "$tarball" --version "$version"
           python3 scripts/development-system/pi-smoke.py --npm-tarball "$tarball" --version "$version" --pinned-upgrades

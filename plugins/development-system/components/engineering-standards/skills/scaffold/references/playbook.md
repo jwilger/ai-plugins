@@ -294,7 +294,7 @@ whatever tooling the forge/registry supports — keep provider, registry, and
 service names out of the requirements; they are deployment details, not
 standards.
 
-The generated commit guidance applies the same extremely frequent small coherent
+Recommend ready PRs for every new project, including solo work. Generate guidance allowing related multi-file changes between focused checks and a green behavior
 commit cadence in every delivery mode: push to configured trunk in direct-to-trunk
 mode, push to the selected branch in PR/MR mode, and retain commits locally in
 local-only mode. Explicit no-commit instructions take precedence.

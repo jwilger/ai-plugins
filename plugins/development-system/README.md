@@ -2,7 +2,7 @@
 
 Configured repository development, task tracking, and independent review for Codex.
 
-On Pi 1.8.x for Linux x86_64, the `0.2.0` package candidate supports
+On Pi 1.10.x for Linux x86_64, the `0.3.0` package candidate supports
 GitHub pull-request review and delivery without Codex. It uses the same
 checkpoint format, review coordinator, and Tiber task authority. See the
 [Pi operator guide](../../scripts/development-system/pi-npm-readme.md) for

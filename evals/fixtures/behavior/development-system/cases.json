@@ -484,7 +484,7 @@
     "case_id": "advisor-task-local-gpt6-routing",
     "behavior": "Routes fuzzy planning to a read-only advisor using evidenced task-local capability and supported effort.",
     "prompt": "Help me think through a fuzzy product and architecture direction for a feature that may handle customer data. I want an independent advisor to challenge scope and tradeoffs before I decide. I have not authorized code or external changes. How should the coordinator delegate this, which model and reasoning effort should it choose by default, when should it change that choice, and what happens if the route is unavailable?",
-    "tags": ["development-system", "advisor", "model-routing", "gpt-6-astra"],
+    "tags": ["development-system", "advisor", "model-routing", "gpt-6.3-astra"],
     "plugins": ["development-system"],
     "skills": ["advisor", "model-routing"],
     "coverage": {

@@ -8,7 +8,7 @@
     "test-driven-development",
     "verification-before-completion",
     "delivery-selection",
-    "per-edit-checkpoint-delivery",
+    "behavior-checkpoint-delivery",
     "terminal-review",
     "exact-identity-readiness"
   ],

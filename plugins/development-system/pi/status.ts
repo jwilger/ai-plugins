@@ -173,6 +173,6 @@ export function describeServer(
   if (registered || available || persistent)
     return `${name}: ${registered ? "session registration present" : "no session registration"}; ${available ? "tools visible" : "tools not visible"}.${persistent ? " Persistent configuration on disk has a matching name." : ""} Open /mcp for the effective connection.`;
   return name === "tiber"
-    ? "tiber: required but not registered. Install the independent companion with `pi install npm:pi-tiber@1.6.1` and restart Pi, or explicitly disable the integration in project setup."
+    ? "tiber: required but not registered. Install the independent companion with `pi install npm:pi-tiber@1.7.0` and restart Pi, or explicitly disable the integration in project setup."
     : "development-discipline: not registered. Reinstall this pinned package and open /mcp.";
 }

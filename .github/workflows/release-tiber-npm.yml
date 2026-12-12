@@ -73,7 +73,7 @@ jobs:
           bash scripts/tiber/pack-pi-npm.sh "$TAG" "$RUNNER_TEMP/tiber-npm"
           npm install --prefix "$RUNNER_TEMP/pi" --no-audit --no-fund \
             --ignore-scripts \
-            @earendil-works/pi-coding-agent@1.8.0
+            @earendil-works/pi-coding-agent@1.10.0
           export PATH="$RUNNER_TEMP/pi/node_modules/.bin:$PATH"
           tarball="$RUNNER_TEMP/tiber-npm/pi-tiber-${TAG#tiber-v}.tgz"
           python3 scripts/tiber/pi-smoke.py --npm-tarball "$tarball"

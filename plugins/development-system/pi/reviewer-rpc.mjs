@@ -86,7 +86,11 @@ async function configure(stream, send, route) {
   const data = state.data;
   if (!isFreshState(data, route, selection.data.api))
     held("reviewer session is not fresh or its route changed");
-  return { sessionId: data.sessionId, api: data.model.api };
+  return {
+    sessionId: data.sessionId,
+    api: data.model.api,
+    modelName: data.model.name,
+  };
 }
 
 async function receive(stream, send, input, shutdown) {

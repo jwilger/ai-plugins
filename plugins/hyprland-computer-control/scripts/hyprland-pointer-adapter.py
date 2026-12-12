@@ -684,6 +684,17 @@ class HelperProcess:
             raise pending_error
 
 
+def claim_observation(runtime, identity):
+    # Runtime-wide, so copying the JSON cannot replay a cancelled batch.
+    marker = Path(runtime) / (".hyprland-attempt-" + identity)
+    try:
+        os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError as error:
+        raise AdapterError("observation already attempted; observe again") from error
+    except OSError as error:
+        raise AdapterError("cannot reserve observation") from error
+
+
 def execute_actions(observation_path, actions_path, env=None, uid=None, now=None, monotonic=None, which=shutil.which, helper=None):
     env = dict(os.environ if env is None else env)
     uid = os.getuid() if uid is None else uid
@@ -698,6 +709,7 @@ def execute_actions(observation_path, actions_path, env=None, uid=None, now=None
         raise AdapterError("required session client is unavailable")
     verify_screenshot(observation, uid, hash_contents=True)
     assert_live_target(observation, env, uid, hyprctl, now, monotonic)
+    claim_observation(observation["session"]["runtime_dir"]["path"], observation["observation_id"])
     observation_deadline = observation["observed_at_monotonic_ms"] / 1000 + MAX_OBSERVATION_AGE_MS / 1000
     deadline = min(time.monotonic() + MAX_OPERATION_SECONDS, observation_deadline)
     client = HelperProcess(helper, env, deadline)

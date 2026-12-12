@@ -82,6 +82,7 @@ fn mcp_reports_rejected_publication_and_recovers_without_reissuing_the_change() 
     for response in [create, rejected_sync, blocked_create] {
         let data = &response["error"]["data"];
         assert_eq!(data["error_code"], "tiber.publication_failed");
+        assert_eq!(data["recovery"], "hold");
         assert_eq!(
             data["publication"],
             serde_json::json!({"phase": "push", "cause": "remote_rejected"})
@@ -96,6 +97,10 @@ fn mcp_reports_rejected_publication_and_recovers_without_reissuing_the_change() 
     fs::remove_file(hook).unwrap();
     let recovered_sync = call(7, "tiber.sync", serde_json::json!({}));
     assert!(recovered_sync.get("result").is_some(), "{recovered_sync}");
+    assert_eq!(
+        recovered_sync["result"]["structuredContent"]["recovery"],
+        "reconciled"
+    );
     assert!(!pending_path.exists());
     task_stem(&repo, "backlog", "pending-mcp-task");
     let pending: serde_json::Value = serde_json::from_str(&pending).unwrap();

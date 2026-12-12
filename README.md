@@ -8,9 +8,9 @@ screenshots and pointer tasks. Codex and Linux x86_64 are the required targets.
 
 | Plugin                                                                   | Harness   | Description                                                                                  | Version |
 | ------------------------------------------------------------------------ | --------- | -------------------------------------------------------------------------------------------- | ------- |
-| [development-system](plugins/development-system/README.md)               | Codex     | Advisory repository setup, structured multi-agent review, and delivery workflow.             | 10.5.0  |
-| [tiber](plugins/tiber/README.md)                                         | Codex, Pi | Independent Git-backed task board, CLI, MCP server, and dashboard.                           | 1.6.3   |
-| [hyprland-computer-control](plugins/hyprland-computer-control/README.md) | Codex     | Guarded screenshots and pointer actions for an authorized local Hyprland on Wayland session. | 0.1.4   |
+| [development-system](plugins/development-system/README.md)               | Codex     | Advisory repository setup, structured multi-agent review, and delivery workflow.             | 10.6.0  |
+| [tiber](plugins/tiber/README.md)                                         | Codex, Pi | Independent Git-backed task board, CLI, MCP server, and dashboard.                           | 1.7.0   |
+| [hyprland-computer-control](plugins/hyprland-computer-control/README.md) | Codex     | Guarded screenshots and pointer actions for an authorized local Hyprland on Wayland session. | 0.2.0   |
 
 ## Using the marketplace (Codex)
 
@@ -50,14 +50,14 @@ hooks rather than duplicating their verification commands manually.
 ## Using Pi on Linux x86_64
 
 The [Development System adapter](plugins/development-system/README.md) supports
-GitHub pull-request review and delivery without Codex in the `0.2.0` Pi 1.8.x
+GitHub pull-request review and delivery without Codex in the `0.3.0` Pi 1.10.x
 package candidate. It resumes canonical checkpoints and verifies delivery
 through Tiber closure. The package is still on the experimental release track;
 see the [operator guide](scripts/development-system/pi-npm-readme.md) for scope
 and the [release runbook](docs/development-system-pi-release.md) for verification.
 
 The [standalone Tiber package](plugins/tiber/README.md#pi-linux-x86_64) already
-supports Pi 1.8.x and installs independently with `pi install npm:pi-tiber`.
+supports Pi 1.10.x and installs independently with `pi install npm:pi-tiber`.
 Both packages work without Codex installed; the rest of the marketplace is
 Codex-only.
 

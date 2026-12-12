@@ -23,6 +23,11 @@ NATIVE = "development-discipline-mcp"
 BINARY = b"fixture only: not a runnable native executable\n"
 FIXED_DATE = "2001-02-03T04:05:06Z"
 REVIEW_MODULES = {
+    "skills/development-workflow/references/checkpoint-ci.md",
+    "skills/development-workflow/references/checkpoint-compatibility.md",
+    "skills/development-workflow/references/checkpoint-metadata.md",
+    "skills/delivery/references/pi.md",
+    "scripts/workflow.sh",
     "pi/reviewer-process.mjs",
     "pi/reviewer-rpc.mjs",
     "pi/terminal-review-assignment.mjs",
@@ -245,6 +250,7 @@ def run():
             f"pi/{NATIVE}",
             "pi/native-release.json",
             "skills/development-workflow/references/checkpoint-operations.md",
+            "skills/delivery/references/pi.md",
             "skills/model-routing/SKILL.md",
             "skills/model-routing/references/runtime-mappings.md",
             "skills/engineering-standards/references/architecture-policy.md",

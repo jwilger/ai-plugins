@@ -34,6 +34,6 @@ filename=$(npm_public pack --ignore-scripts "$package@$version")
 [ "$filename" = "$package-$version.tgz" ]
 printf '%s  %s\n' "$digest" "$filename" | sha256sum --check --strict
 npm_public install --prefix "$work/pi" --no-audit --no-fund \
-    --ignore-scripts @earendil-works/pi-coding-agent@1.8.0
+    --ignore-scripts @earendil-works/pi-coding-agent@1.10.0
 export PATH="$work/pi/node_modules/.bin:$PATH"
 python3 "$root/scripts/development-system/pi-smoke.py" --public --version "$version"

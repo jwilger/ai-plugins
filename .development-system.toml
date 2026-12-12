@@ -21,10 +21,10 @@ pre_filter = "strong-reviewer"
 verifier = "strong-reviewer"
 
 [final_review.models.codex]
-lens_review = "gpt-6.1-sol"
+lens_review = "gpt-6.2-sol"
 post_filter = "gpt-6-luna"
-pre_filter = "gpt-6-astra"
-verifier = "gpt-6-astra"
+pre_filter = "gpt-6.3-astra"
+verifier = "gpt-6.3-astra"
 
 [scopes.build_output]
 category = "build_output"
@@ -53,9 +53,9 @@ root = ".worktrees"
 [model_routing]
 bounded_model = "gpt-6-luna"
 bounded_ordinary_effort = "low"
-standard_model = "gpt-6.1-sol"
+standard_model = "gpt-6.2-sol"
 standard_ordinary_effort = "medium"
 standard_deeper_effort = "high"
-strong_model = "gpt-6-astra"
+strong_model = "gpt-6.3-astra"
 strong_deeper_effort = "high"
 strong_maximum_effort = "xhigh"

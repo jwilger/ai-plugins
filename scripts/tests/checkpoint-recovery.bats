@@ -98,7 +98,7 @@ hook_failure() {
   make_proposal '.state = "failing" | .test = {command:"git commit -m fixture-checkpoint",receipt_ref:$evidence,outcome:"fail",failure_kind:"pre-commit-hook"} | .gates |= map_values(null) | .delivery = null | .next_action = "causal-edit: repair the hook-required content"'
 }
 
-@test "failed real pre-commit hook can recover through fresh tests review commit and verification" {
+@test "real hook recovery cannot certify an unsigned commit with a full-record receipt" {
   await_commit
   fail_commit
   staged_before=$(git -C "$repo" diff --cached --binary | sha256sum)
@@ -127,13 +127,8 @@ hook_failure() {
   new_head=$(git -C "$repo" rev-parse HEAD)
   [ "$new_head" != "$baseline" ]
   make_proposal '.state = "committed" | .gates.fast_gate_receipt = "real successful pre-commit receipt" | .delivery = {mode:"local-only",commit_oid:$head,pushed_oid:null,local_snapshot:null} | .next_action = "verify-exact-commit"'
-  accept
-  make_proposal '.next_action = "record-local-delivery"'
   reject
-  make_proposal '.gates.exact_identity_verification_receipt = {receipt_ref:"verified fixture commit and source identity",outcome:"pass"} | .next_action = "record-local-delivery"'
-  accept
-  make_proposal '.state = "pushed-or-delivery-mode-equivalent" | .delivery.local_snapshot = "verified local commit" | .next_action = "terminal-review"'
-  accept
+  [[ "$output" == *"commit verification requires a typed transition"* ]]
   [ "$(jq -r '.baseline_oid' <<<"$record")" = "$baseline" ]
 }
 

@@ -19,7 +19,17 @@ setup() {
   target="$repo/.git/development-system/checkpoints/task.latest"
   evidence="$records/evidence.log"
   printf 'bounded actual test or review evidence\n' >"$evidence"
+  ssh-keygen -q -t ed25519 -N '' -f "$records/check-key"
+  printf 'test@example.invalid %s\n' "$(<"$records/check-key.pub")" >"$records/check-signers"
+  configure_signing
   sequence=0
+}
+
+configure_signing() {
+  git -C "$repo" config gpg.format ssh
+  git -C "$repo" config user.signingkey "$records/check-key"
+  git -C "$repo" config gpg.ssh.allowedSignersFile "$records/check-signers"
+  git -C "$repo" config commit.gpgsign true
 }
 
 invoke() {
@@ -70,7 +80,7 @@ printf 'real pre-commit passed\n'
 HOOK
   chmod +x "$repo/.git/hooks/pre-commit"
   git -C "$repo" add source
-  git -C "$repo" commit -m 'fixture committed' >"$evidence" 2>&1
+  git -C "$repo" commit -m 'test: fixture committed' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
   invoke commit-success "$(evidence_fields '{"mode":"local-only"}')"
   accepted
 }
@@ -294,12 +304,28 @@ local_delivery() {
   printf 'unstaged\n' >>"$repo/source"
   index_before=$(git -C "$repo" write-tree)
   source_before=$(sha256sum "$repo/source" "$repo/new file")
+  (cd "$repo" && "$(dirname "$transition")/workflow.sh" status task) | jq -e '.available_operations == ["hook-failure"]'
   invoke hook-failure "$(evidence_fields '{"causal_repair":"repair actual hook failure"}')"
   accepted
   [ "$(jq -r '.test.failure_kind' <<<"$record")" = pre-commit-hook ]
   [ "$(git -C "$repo" write-tree)" = "$index_before" ]
   [ "$(sha256sum "$repo/source" "$repo/new file")" = "$source_before" ]
   [ "$(git -C "$repo" rev-parse HEAD)" = "$baseline" ]
+  printf '#!/bin/sh\ngrep -qx repaired source\n' >"$repo/.git/hooks/pre-commit"
+  printf 'repaired\n' >"$repo/source"
+  invoke focused-check '{"argv":["grep","-qx","repaired","source"]}'
+  accepted
+  invoke lightweight-review-pass "$(evidence_fields '{"route":"commit"}')"
+  accepted
+  git -C "$repo" add source
+  git -C "$repo" commit -qm 'fix: satisfy hook' -m 'Restore the required source after failure.'
+  invoke commit-success "$(evidence_fields '{"mode":"local-only"}')"
+  accepted
+  invoke exact-verify-pass "$(evidence_fields)"
+  accepted
+  invoke local-delivery '{}'
+  accepted
+  [ "$(jq -r '.baseline_oid' <<<"$record")" = "$baseline" ]
 }
 
 @test "successful real commit exact verification failure repair retry and local delivery follow gate order" {
@@ -404,7 +430,7 @@ remote_committed() {
   printf '#!/bin/sh\necho real-hook-pass\n' >"$repo/.git/hooks/pre-commit"
   chmod +x "$repo/.git/hooks/pre-commit"
   git -C "$repo" add source
-  git -C "$repo" commit -m 'remote fixture' >"$evidence" 2>&1
+  git -C "$repo" commit -m 'test: remote fixture' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
   invoke commit-success "$(evidence_fields "$(jq -cn --arg mode "${remote_commit_mode:-pull-request}" '{mode:$mode}')")"
   accepted
   invoke exact-verify-pass "$(evidence_fields)"
@@ -435,7 +461,7 @@ metadata_fields() {
 @test "metadata review failure reconciles a sibling amendment and requires fresh exact verification and review" {
   metadata_candidate
   before=$record
-  git -C "$repo" commit --amend -qm 'docs: corrected metadata'
+  git -C "$repo" commit --amend -qm 'test: docs: corrected metadata' -m 'Exercise checkpoint evidence.'
   replacement=$(git -C "$repo" rev-parse HEAD)
   invoke increment-review-metadata-failure "$(metadata_fields)" metadata-failure
   accepted
@@ -485,7 +511,7 @@ metadata_fields() {
   accepted
   invoke lightweight-review-pass "$(evidence_fields '{"route":"commit"}')"
   accepted
-  git -C "$repo" commit -qam 'second increment'
+  git -C "$repo" commit -qam 'test: second increment' -m 'Exercise checkpoint evidence.'
   invoke commit-success "$(evidence_fields '{"mode":"direct-to-trunk"}')"
   accepted
   invoke exact-verify-pass "$(evidence_fields)"
@@ -496,7 +522,7 @@ metadata_fields() {
   accepted
   [ "$(jq -c '.ci.runs' <<<"$record")" = "$(jq -c '.ci.runs' <<<"$before")" ]
   [ "$(jq -r '.baseline_oid' <<<"$record")" = "$baseline" ]
-  git -C "$repo" commit --amend -qm 'docs: actual repair'
+  git -C "$repo" commit --amend -qm 'test: docs: actual repair' -m 'Exercise checkpoint evidence.'
   invoke exact-verify-retry "$(evidence_fields)"
   accepted
   [ "$(jq -r '.delivery.commit_oid' <<<"$record")" = "$(git -C "$repo" rev-parse HEAD)" ]
@@ -518,11 +544,11 @@ metadata_fields() {
   [ "$status" -ne 0 ]; [[ "$output" == *"changed source"* ]]
   rm "$repo/extra"
   printf 'changed committed source\n' >>"$repo/source"
-  git -C "$repo" commit -qam 'changed source'
+  git -C "$repo" commit -qam 'test: changed source' -m 'Exercise checkpoint evidence.'
   invoke increment-review-metadata-failure "$(metadata_fields)"
   [ "$status" -ne 0 ]; [[ "$output" == *"changed source"* ]]
   git -C "$repo" restore --source="$original" --staged --worktree source
-  git -C "$repo" commit -qm 'restored source but changed parent'
+  git -C "$repo" commit -qm 'test: restored source but changed parent' -m 'Exercise checkpoint evidence.'
   invoke increment-review-metadata-failure "$(metadata_fields)"
   [ "$status" -ne 0 ]; [[ "$output" == *"tree and single parent"* ]]
   [ "$(sha256sum "$target")" = "$before" ]
@@ -550,7 +576,7 @@ metadata_fields() {
   printf 'source filter=normalize\n' >"$repo/.gitattributes"
   git -C "$repo" config filter.normalize.clean "sed 's/hidden/implementation/'"
   git -C "$repo" add .gitattributes
-  git -C "$repo" commit -qm 'test filter configuration'
+  git -C "$repo" commit -qm 'test: test filter configuration' -m 'Exercise checkpoint evidence.'
   metadata_candidate
   printf 'remote hidden\n' >"$repo/source"
   run git -C "$repo" diff --exit-code
@@ -639,7 +665,7 @@ metadata_fields() {
   generation=$(jq '.generation + 1' <<<"$record")
   printf 'checkpoint-v1 %s\n' "$(jq -c --arg predecessor "$predecessor" '.generation += 1 | .predecessor_sha256=$predecessor | .next_action="repair-exact-identity-verification" | .gates.exact_identity_verification_receipt={outcome:"fail",receipt_ref:"fabricated fixture evidence"}' <<<"$record")" >"$records/compatibility.txt"
   run bash -c 'cd "$1" && operation=increment-review-metadata-failure "$2" task "$3" "$4" "$5"' _ "$repo" "$ROOT/plugins/development-system/scripts/write-local-checkpoint.sh" "$generation" "$predecessor" "$records/compatibility.txt"
-  [ "$status" -ne 0 ]; [[ "$output" == *"successor does not perform"* ]]
+  [ "$status" -ne 0 ]; [[ "$output" == *"commit verification requires a typed transition"* ]]
   [ "$(sha256sum "$target")" = "$before" ]
   invoke increment-review-metadata-failure "$(metadata_fields)" metadata-failure
   accepted
@@ -709,7 +735,7 @@ ci_fields() {
   invoke lightweight-review-pass "$(evidence_fields '{"route":"commit"}')"
   accepted
   git -C "$repo" add source
-  git -C "$repo" commit -m 'causal repair' > "$evidence" 2>&1
+  git -C "$repo" commit -m 'test: causal repair' -m 'Exercise checkpoint evidence.' > "$evidence" 2>&1
   invoke commit-success "$(evidence_fields '{"mode":"pull-request"}')"
   accepted
   invoke exact-verify-pass "$(evidence_fields)"
@@ -977,7 +1003,7 @@ SHIM
   invoke exact-verify-fail "$(evidence_fields)"
   accepted
   original_head=$(git -C "$repo" rev-parse HEAD)
-  git -C "$repo" commit --amend -qm 'repair commit metadata' >"$evidence" 2>&1
+  git -C "$repo" commit --amend -qm 'test: repair commit metadata' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
   [ "$(git -C "$repo" rev-parse HEAD)" != "$original_head" ]
   invoke exact-verify-retry "$(evidence_fields)"
   accepted
@@ -987,7 +1013,7 @@ SHIM
   before=$(sha256sum "$target")
   printf 'unverified source\n' >"$repo/source"
   git -C "$repo" add source
-  git -C "$repo" commit --amend -qm 'source changed' >"$evidence" 2>&1
+  git -C "$repo" commit --amend -qm 'test: source changed' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
   invoke exact-verify-retry "$(evidence_fields)"
   [ "$status" -ne 0 ]
   [ "$(sha256sum "$target")" = "$before" ]
@@ -1007,7 +1033,7 @@ break"
   printf '#!/bin/sh\necho actual-hook-pass\n' >"$repo/.git/hooks/pre-commit"
   chmod +x "$repo/.git/hooks/pre-commit"
   git -C "$repo" add .
-  git -C "$repo" commit -m 'path fixture' >"$evidence" 2>&1
+  git -C "$repo" commit -m 'test: path fixture' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
   invoke commit-success "$(evidence_fields '{"mode":"local-only"}')"
   accepted
   [ "$(jq -r '.next_action' <<<"$record")" = verify-exact-commit ]
@@ -1063,7 +1089,7 @@ SHIM
   mkdir -p "$repo/sub"
   printf 'baseline\n' >"$repo/sub/inside"
   git -C "$repo" add sub/inside
-  git -C "$repo" commit -qm 'subdirectory fixture'
+  git -C "$repo" commit -qm 'test: subdirectory fixture' -m 'Exercise checkpoint evidence.'
   baseline=$(git -C "$repo" rev-parse HEAD)
   invoke_cwd="$repo/sub"
   initialize
@@ -1075,7 +1101,7 @@ SHIM
   before=$(sha256sum "$target")
   printf 'unreviewed tracked\n' >"$repo/source"
   git -C "$repo" add .
-  git -C "$repo" commit -m 'fixture with unreviewed outside tracked source' >"$evidence" 2>&1
+  git -C "$repo" commit -m 'test: fixture with unreviewed outside tracked source' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
   invoke commit-success "$(evidence_fields '{"mode":"local-only"}')"
   [ "$status" -ne 0 ]
   [ "$(sha256sum "$target")" = "$before" ]
@@ -1084,7 +1110,7 @@ SHIM
   git -C "$repo" checkout -- source
   printf 'unreviewed untracked\n' >"$repo/outside-new"
   git -C "$repo" add .
-  git -C "$repo" commit -m 'fixture with unreviewed outside new source' >"$evidence" 2>&1
+  git -C "$repo" commit -m 'test: fixture with unreviewed outside new source' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
   invoke commit-success "$(evidence_fields '{"mode":"local-only"}')"
   [ "$status" -ne 0 ]
   [ "$(sha256sum "$target")" = "$before" ]
@@ -1109,7 +1135,7 @@ SHIM
 @test "delivery mode rebind cannot cross local and remote gate families" {
   reviewed
   git -C "$repo" add source
-  git -C "$repo" commit -m 'actual local fixture' >"$evidence" 2>&1
+  git -C "$repo" commit -m 'test: actual local fixture' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
   before=$(sha256sum "$target")
   invoke commit-success "$(evidence_fields '{"mode":"pull-request"}')"
   [ "$status" -ne 0 ]
@@ -1144,7 +1170,7 @@ SHIM
   invoke lightweight-review-pass "$(evidence_fields '{"route":"commit"}')"
   accepted
   git -C "$repo" add source
-  git -C "$repo" commit -m 'causal next increment' >"$evidence" 2>&1
+  git -C "$repo" commit -m 'test: causal next increment' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
   invoke commit-success "$(evidence_fields '{"mode":"pull-request"}')"
   accepted
   invoke exact-verify-pass "$(evidence_fields)"
@@ -1182,7 +1208,7 @@ SHIM
 @test "remote delivery mode cannot weaken to local-only at successful commit" {
   remote_reviewed
   git -C "$repo" add source
-  git -C "$repo" commit -m 'actual remote fixture' >"$evidence" 2>&1
+  git -C "$repo" commit -m 'test: actual remote fixture' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
   before=$(sha256sum "$target")
   invoke commit-success "$(evidence_fields '{"mode":"local-only"}')"
   [ "$status" -ne 0 ]
@@ -1232,14 +1258,14 @@ SHIM
   printf '#!/bin/sh\necho actual-hook-passed\n' >"$repo/.git/hooks/pre-commit"
   chmod +x "$repo/.git/hooks/pre-commit"
   git -C "$repo" add source
-  git -C "$repo" commit -S -m 'actually signed fixture' >"$evidence" 2>&1
+  git -C "$repo" commit -S -m 'test: actually signed fixture' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
   git -C "$repo" verify-commit HEAD >>"$evidence" 2>&1
   invoke commit-success "$(evidence_fields '{"mode":"local-only"}')"
   accepted
   [ "$(jq -r '.next_action' <<<"$record")" = verify-exact-commit ]
   invoke exact-verify-fail "$(evidence_fields)"
   accepted
-  git -C "$repo" commit --amend -S -m 'repaired signed commit metadata' >"$evidence" 2>&1
+  git -C "$repo" commit --amend -S -m 'test: repaired signed commit metadata' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
   git -C "$repo" verify-commit HEAD >>"$evidence" 2>&1
   invoke exact-verify-retry "$(evidence_fields)"
   accepted
@@ -1302,7 +1328,7 @@ compatibility_recovery() {
   invoke lightweight-review-pass "$(evidence_fields '{"route":"commit"}')"
   accepted
   git -C "$repo" add source
-  git -C "$repo" commit -m repaired >"$evidence" 2>&1
+  git -C "$repo" commit -m "test: repaired" -m "Exercise repair." >"$evidence" 2>&1
   before=$(sha256sum "$target")
   if [ "$mode" != local-only ]; then
     invoke commit-success "$(evidence_fields '{"mode":"local-only"}')"
@@ -1317,6 +1343,35 @@ compatibility_recovery() {
 @test "repair compatibility review failure retains remote gate family" { compatibility_recovery direct-to-trunk lightweight-review; }
 @test "repair compatibility hook failure retains genuine local mode" { compatibility_recovery local-only pre-commit-hook; }
 @test "repair compatibility review failure retains genuine local mode" { compatibility_recovery local-only lightweight-review; }
+
+@test "legacy retest cannot downgrade a retained remote delivery family" {
+  remote_reviewed
+  rm "$target.operations/op-2.json"
+  invoke legacy-retest "$(evidence_fields '{"mode":"local-only"}')"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"delivery family"* ]]
+  invoke legacy-retest "$(evidence_fields '{"mode":"pull-request"}')"
+  accepted
+  jq -e '.delivery_mode == "pull-request" and .record.next_action == "lightweight-review"' <<<"$output"
+}
+
+@test "legacy retest restores explicit mode before fresh review and signed commit" {
+  reviewed
+  invoke legacy-retest "$(evidence_fields '{"mode":"local-only"}')"
+  [ "$status" -ne 0 ]
+  rm "$target.operations/op-2.json"
+  (cd "$repo" && "$(dirname "$transition")/workflow.sh" status task) | jq -e '.available_operations == ["legacy-retest"]'
+  invoke legacy-retest "$(evidence_fields '{"mode":"local-only"}')"
+  accepted
+  jq -e '.next_action == "lightweight-review" and .gates.lightweight_review_receipt == null' <<<"$record"
+  invoke lightweight-review-pass "$(evidence_fields '{"route":"commit"}')"
+  accepted
+  git -C "$repo" commit -qam 'test: resume legacy work' -m 'Exercise recovery without relying on earlier receipts.'
+  invoke commit-success "$(evidence_fields '{"mode":"local-only"}')"
+  accepted
+  invoke exact-verify-pass "$(evidence_fields)"
+  accepted
+}
 
 @test "repair unknown legacy mode holds typed continuation without reusing older receipts" {
   passing
@@ -1679,6 +1734,7 @@ ignored_gitlink_review() {
     printf 'baseline\n' >"$repo/source"
     git -C "$repo" add source
     git -C "$repo" commit -qm baseline
+    configure_signing
     target="$repo/.git/development-system/checkpoints/task.latest"
   fi
   submodule_fixture
@@ -1686,7 +1742,7 @@ ignored_gitlink_review() {
   if [ "${1:-sha1}" = sha256 ]; then
     gitlink_name=$'child-\377'
     git -C "$repo" mv child "$gitlink_name"
-    git -C "$repo" commit -qam 'rename child'
+    git -C "$repo" commit -qam 'test: rename child' -m 'Exercise checkpoint evidence.'
   fi
   git -C "$repo" config submodule.child.ignore all
   initialize
@@ -1699,7 +1755,7 @@ ignored_gitlink_review() {
   invoke lightweight-review-pass "$(evidence_fields '{"route":"commit"}')"
   accepted
   git -C "$repo" add source
-  git -C "$repo" commit -qm 'parent file only'
+  git -C "$repo" commit -qm 'test: parent file only' -m 'Exercise checkpoint evidence.'
   [ -z "$(git -C "$repo" diff --binary --full-index HEAD --)" ]
 }
 
@@ -1764,7 +1820,10 @@ ignored_gitlink_commit_control() {
     .next_action="verify-exact-commit"' <<<"$record")
   printf 'checkpoint-v1 %s\n' "$legacy" >"$records/legacy"
   run bash -c 'cd "$1" && exec "$2" task "$3" "$4" "$5"' _ "$repo" "$ROOT/plugins/development-system/scripts/write-local-checkpoint.sh" "$generation" "$predecessor" "$records/legacy"
-  accepted
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"commit verification requires a typed transition"* ]]
+  # Simulate a record already on disk from an older writer.
+  cp "$records/legacy" "$target"
   before=$(sha256sum "$target")
   invoke exact-verify-pass "$(evidence_fields)"
   [ "$status" -ne 0 ]
@@ -1878,7 +1937,7 @@ SH
   invoke lightweight-review-pass "$(evidence_fields '{"route":"commit"}')"
   accepted
   git -C "$repo" add source
-  git -C "$repo" commit -m successor > "$evidence" 2>&1
+  git -C "$repo" commit -m "test: successor" -m "Exercise successor." > "$evidence" 2>&1
   invoke commit-success "$(evidence_fields '{"mode":"pull-request"}')"
   accepted
   invoke exact-verify-pass "$(evidence_fields)"
@@ -2042,7 +2101,7 @@ compatibility_forged_review() {
       invoke lightweight-review-pass "$(evidence_fields '{"route":"commit"}')"
       accepted
       git -C "$repo" add source
-      git -C "$repo" commit -m 'second increment' >"$evidence" 2>&1
+      git -C "$repo" commit -m 'test: second increment' -m 'Exercise checkpoint evidence.' >"$evidence" 2>&1
       invoke commit-success "$(evidence_fields '{"mode":"direct-to-trunk"}')"
       accepted
       invoke exact-verify-pass "$(evidence_fields)"
@@ -2096,8 +2155,14 @@ legacy_publication_receipt() {
   invoke increment-review-pass "$(evidence_fields)"
   accepted
   legacy_publication_receipt
+  (cd "$repo" && "$(dirname "$transition")/workflow.sh" status task) | jq -e '.available_operations | index("increment-review-pass") != null and index("push-readback") == null'
   invoke push-readback '{"remote":"origin","ref":"refs/heads/main"}'
   [ "$status" -ne 0 ]
+  git -C "$repo" config gpg.ssh.allowedSignersFile "$records/missing"
+  invoke increment-review-pass "$(evidence_fields)"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"signature verification failed"* ]]
+  configure_signing
   invoke increment-review-pass "$(evidence_fields)"
   accepted
   [ "$(jq -r '.next_action' <<<"$record")" = push ]
@@ -2134,4 +2199,88 @@ legacy_publication_receipt() {
   run bash -c 'cd "$1" && exec "$2" task "$3" "$4" "$5"' _ "$repo" "$ROOT/plugins/development-system/scripts/write-local-checkpoint.sh" "$generation" "$predecessor" "$records/legacy-push.json"
   [ "$status" -ne 0 ]
   [ "$(sha256sum "$target" | cut -d ' ' -f 1)" = "$predecessor" ]
+}
+
+@test "focused verification captures a multi-file behavior and rejects mutating checks" {
+  initialize
+  printf 'changed\n' >"$repo/source"
+  printf 'new\n' >"$repo/second"
+  invoke focused-check '{"argv":["touch","third"]}'
+  [ "$status" -ne 0 ]
+  [[ "$output" == *"changed during verification"* ]]
+  invoke focused-check '{"argv":["grep","changed","source"]}'
+  accepted
+  [ "$(jq -r .next_action <<<"$record")" = lightweight-review ]
+  run bash -c 'cd "$1" && "$2" status task' _ "$repo" "$(dirname "$transition")/workflow.sh"
+  [ "$status" -eq 0 ]
+  jq -e '.source_current and .available_operations == ["lightweight-review-pass","lightweight-review-fail"]' <<<"$output"
+}
+
+@test "external receipts cannot certify unsigned commits, missing rationale or attribution" {
+  for failure in unsigned rationale attribution ai-trailer subject; do
+    reviewed
+    git -C "$repo" add source
+    case "$failure" in
+      unsigned) git -C "$repo" commit --no-gpg-sign -qm 'test: example' -m 'Exercise verification.' ;;
+      rationale) git -C "$repo" commit -qm 'test: no body' ;;
+      attribution) git -C "$repo" commit -qm 'test: trailers' -m 'Reason' -m 'Co-Authored-By: Nobody <n@example.invalid>' ;;
+      ai-trailer) git -C "$repo" commit -qm 'test: assistance' -m 'Reason' -m 'AI-Assisted-By: example' ;;
+      subject) git -C "$repo" commit -qm 'bad subject' -m 'Reason' ;;
+    esac
+    invoke commit-success "$(evidence_fields '{"mode":"local-only"}')"
+    accepted
+    invoke exact-verify-pass "$(evidence_fields)"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"commit policy"* ]]
+    configure_signing
+    target="$repo/.git/development-system/checkpoints/task.latest"
+    mv "$target" "$records/$failure"
+    printf '%s\n' "$failure" >"$repo/source"
+    git -C "$repo" commit -qam baseline
+  done
+}
+
+@test "workflow init captures a stable binding and status reports stale review inputs" {
+  workflow="$(dirname "$transition")/workflow.sh"
+  cd "$repo"
+  result=$("$workflow" init fixture local-only 'test behavior')
+  jq -e '.generation==0 and (.next_action|startswith("causal-edit:"))' <<<"$result"
+  id=$(jq -er .checkpoint_id <<<"$result")
+  [ "$result" = "$("$workflow" init fixture local-only 'test behavior')" ]
+  "$workflow" status "$id" | jq -e '.expected_generation==1 and .source_current'
+}
+
+@test "focused RED rejects an unexpected pass and records failing evidence before repair" {
+  initialize
+  invoke focused-check '{"argv":["true"],"expect":"red"}'
+  accepted
+  jq -e '.test.failure_kind=="invalid-test"' <<<"$record"
+  invoke focused-check '{"argv":["false"],"expect":"red"}'
+  accepted
+  jq -e '.test.outcome=="fail" and (.next_action|startswith("causal-edit:"))' <<<"$record"
+}
+
+@test "status distinguishes completed acceptance from stale review evidence" {
+  local_delivery
+  invoke terminal-review-pass "$(evidence_fields)"
+  accepted
+  cd "$repo"
+  workflow="$(dirname "$transition")/workflow.sh"
+  "$workflow" status task | jq -e '.reviews.terminal=="current" and (.available_operations|index("begin-edit")!=null)'
+  echo edit >>source
+  "$workflow" status task | jq -e '.reviews.terminal=="renew" and .hold and .available_operations==[]'
+}
+
+@test "status offers registration and live CI observation only at applicable gates" {
+  remote_committed
+  git -C "$repo" push -q origin HEAD:refs/heads/main
+  invoke push-readback '{"remote":"origin","ref":"refs/heads/main"}'
+  accepted
+  invoke ci-register "$(ci_fields outstanding running)"
+  accepted
+  workflow="$(dirname "$transition")/workflow.sh"
+  (cd "$repo" && "$workflow" status task) | jq -e '.available_operations | index("ci-register") != null and index("ci-observe") != null'
+  invoke ci-observe "$(ci_fields outstanding success)"
+  accepted
+  (cd "$repo" && "$workflow" status task) | jq -e '.available_operations | index("ci-register") != null and index("ci-observe") == null'
 }

@@ -206,7 +206,7 @@ def seed_linked_review(
         transition("edit-pass", **evidence)
         transition("lightweight-review-pass", route="commit", **evidence)
         run("git", "add", "source.txt")
-        run("git", "commit", "-qm", "Synthetic failing candidate")
+        run("git", "commit", "-qm", "test: synthetic failing candidate", "-m", "Reproduce failing CI.")
         old_head = run("git", "rev-parse", "HEAD")
         transition("commit-success", mode="pull-request", **evidence)
         transition("exact-verify-pass", **evidence)
@@ -233,7 +233,7 @@ def seed_linked_review(
     hook.chmod(0o700)
     run("git", "config", "core.hooksPath", hook.parent)
     run("git", "add", "source.txt")
-    run("git", "commit", "-qm", "Update synthetic source", "-m", f"Closes: {task}")
+    run("git", "commit", "-qm", "test: update synthetic source", "-m", "Exercise delivery.", "-m", f"Closes: {task}")
     run("git", "verify-commit", "HEAD")
     candidate = run("git", "rev-parse", "HEAD")
     transition("commit-success", mode="pull-request", **evidence)
@@ -891,7 +891,7 @@ def reviewer_endpoint(root, pi_package):
         dist = proxy / "dist"
         dist.mkdir()
         for path in (pi_package / "dist").iterdir():
-            if path.name != "cli.js":
+            if path.name not in ("cli.js", "bundle"):
                 (dist / path.name).symlink_to(path)
         config = {
             "providers": {
@@ -903,7 +903,10 @@ def reviewer_endpoint(root, pi_package):
                 }
             }
         }
-        entry = pi_package / "dist/cli.js"
+        if (pi_package / "dist/bundle/cli.js").exists():
+            dist = dist / "bundle"
+            dist.mkdir()
+        entry = pi_package / dist.relative_to(proxy) / "cli.js"
         (dist / "cli.js").write_text(
             'import { writeFileSync } from "node:fs";\n'
             'import { join } from "node:path";\n'

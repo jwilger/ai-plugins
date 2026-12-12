@@ -44,7 +44,7 @@ switch (plan.scenario) {
       "delivery-selection",
       "test-driven-development",
       "verification-before-completion",
-      "per-edit-checkpoint-delivery",
+      "behavior-checkpoint-delivery",
       "terminal-review",
       "exact-identity-readiness",
     ];

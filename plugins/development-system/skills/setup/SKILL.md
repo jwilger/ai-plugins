@@ -32,7 +32,7 @@ Default Codex marketplace installation installs both plugins; Pi does not.
    verified Pi pin, not by running the Codex installer. Do not add an MCP
    registration. If the proposed configuration enables Tiber, verify the
    independently installed `pi-tiber` companion and its `tiber` server. When
-   missing, tell the user to run `pi install npm:pi-tiber@1.6.1`, restart Pi,
+   missing, tell the user to run `pi install npm:pi-tiber@1.7.0`, restart Pi,
    and verify `tiber` in Pi’s `/mcp` panel before applying. Do not install the
    companion without the user's permission. With Tiber disabled, its absence
    is normal.
@@ -51,7 +51,7 @@ Default Codex marketplace installation installs both plugins; Pi does not.
    repository whose required MCPs cannot start. A missing companion must produce
    installation guidance; disabling integration does not bypass recovery holds.
 
-2. Establish extremely frequent small coherent gated commits for every delivery
+2. Commit each small, coherent green behavior after focused checks for every delivery
    mode. Direct-to-trunk pushes target origin’s configured trunk; PR/MR pushes
    target the selected branch; local-only commits remain local. Honor explicit
    no-commit restrictions. Propagate this distinction into generated project
@@ -78,9 +78,9 @@ Default Codex marketplace installation installs both plugins; Pi does not.
    when detection does not recognize the stack. Distinguish quick pre-commit
    checks from pre-push checks with the user.
 
-   Establish delivery cadence explicitly. For direct-to-trunk, agree on one
+   Recommend ready PRs for all new projects, including solo projects. Confirm the mode and preserve existing choices. For direct-to-trunk, agree on one
    checkout on the configured trunk branch, local signed commits and direct
-   pushes to origin's trunk, extremely frequent small coherent increments,
+   pushes to origin's trunk, small coherent increments,
    configured pre-commit checks for every commit, proportional independent
    publication review, and exact-SHA CI. Do not require completion of a feature
    or vertical slice before publication. Establish regular usable-slice and

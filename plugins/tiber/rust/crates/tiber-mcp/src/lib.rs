@@ -85,7 +85,9 @@ pub fn run_stdio(input: impl BufRead, mut output: impl Write) -> Result<(), tibe
             Ok(response) => response,
             Err(error) => {
                 let message = error.to_string();
-                if let Some(blocker) = error.workflow_blocker_data() {
+                if request.pointer("/params/name").and_then(Value::as_str) == Some("tiber.sync") {
+                    sync_error_response(id, &error)
+                } else if let Some(blocker) = error.workflow_blocker_data() {
                     blocking_error_response(id, &message, blocker)
                 } else {
                     error_response(id, -32603, &message)
@@ -198,7 +200,9 @@ fn call_tool(name: &str, arguments: &Value) -> Result<Value, tiber_git::Error> {
         }
         "tiber.sync" => {
             tiber_git::sync_repository()?;
-            Ok(text_content("synced tiber".to_string()))
+            Ok(
+                json!({"content":[{"type":"text","text":"synced tiber"}],"structuredContent":{"recovery":"reconciled","reissue_required":false}}),
+            )
         }
         "tiber.codex_sandbox_setup" => Ok(text_content(codex_sandbox_setup())),
         "tiber.create" => {
@@ -216,6 +220,15 @@ fn call_tool(name: &str, arguments: &Value) -> Result<Value, tiber_git::Error> {
                 Some(status) => tiber_git::list_tasks_by_status(status)?,
                 None => tiber_git::list_tasks()?,
             };
+            if arguments.get("limit").is_some() || arguments.get("offset").is_some() {
+                let summaries = tasks
+                    .iter()
+                    .map(|t| json!({"id":t.path,"title":t.title}))
+                    .collect::<Vec<_>>();
+                if let Some(result) = page(arguments, &summaries)? {
+                    return Ok(result);
+                }
+            }
             Ok(text_content(
                 tasks
                     .into_iter()
@@ -230,7 +243,10 @@ fn call_tool(name: &str, arguments: &Value) -> Result<Value, tiber_git::Error> {
             .map_err(|error| {
                 tiber_git::Error::Parse(format!("search_json_invalid source={error}"))
             })?;
-            Ok(search_content(results))
+            let rows = results
+                .as_array()
+                .ok_or_else(|| tiber_git::Error::Parse("search_array_required".into()))?;
+            Ok(page(arguments, rows)?.unwrap_or_else(|| search_content(results)))
         }
         "tiber.show" => Ok(text_content(tiber_git::show_task(required_string(
             arguments, "ref",
@@ -722,6 +738,8 @@ fn tools() -> Vec<Value> {
             "List tasks",
             "List open tiber tasks in board order or tasks in one status.",
             json!({
+                "limit":{"type":"integer","minimum":1,"maximum":100,"description":"Page size. Continue at next_offset until null."},
+                "offset":{"type":"integer","minimum":0},
                 "status": {
                     "type": "string",
                     "enum": ["backlog", "in-progress", "done", "abandoned"]
@@ -1411,6 +1429,29 @@ fn tool(
     })
 }
 
+fn page<T: Serialize>(arguments: &Value, rows: &[T]) -> Result<Option<Value>, tiber_git::Error> {
+    if arguments.get("limit").is_none() && arguments.get("offset").is_none() {
+        return Ok(None);
+    }
+    let number = |field: &str, default| match arguments.get(field) {
+        None => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| tiber_git::Error::Parse(format!("invalid_{field}"))),
+    };
+    let limit = number("limit", 25)?;
+    if !(1..=100).contains(&limit) {
+        return Err(tiber_git::Error::Parse("limit_out_of_range".into()));
+    }
+    let start = number("offset", 0)?.min(rows.len());
+    let end = start.saturating_add(limit).min(rows.len());
+    structured_content(
+        json!({"results":&rows[start..end],"next_offset":(end<rows.len()).then_some(end)}),
+    )
+    .map(Some)
+}
+
 fn search_tool() -> Value {
     json!({
         "name": "tiber.search",
@@ -1419,6 +1460,8 @@ fn search_tool() -> Value {
         "inputSchema": {
             "type": "object",
             "properties": {
+                "limit":{"type":"integer","minimum":1,"maximum":100,"description":"Page size. Continue at next_offset until null."},
+                "offset":{"type":"integer","minimum":0},
                 "query": { "type": "string" }
             },
             "required": ["query"]
@@ -1496,6 +1539,24 @@ fn error_response(id: Value, code: i64, message: &str) -> Value {
     })
 }
 
+fn sync_error_response(id: Value, error: &tiber_git::Error) -> Value {
+    let discarded = matches!(error, tiber_git::Error::DiscardedUnpublished);
+    let message = error.to_string();
+    let mut response = if let Some(blocker) = error.workflow_blocker_data() {
+        blocking_error_response(id, &message, blocker)
+    } else {
+        error_response(id, -32603, &message)
+    };
+    let data = &mut response["error"]["data"];
+    data["recovery"] = json!(if discarded { "reissue" } else { "hold" });
+    data["workflow_blocked"] = json!(true);
+    data["reissue_required"] = json!(discarded);
+    if discarded {
+        data["required_action"] = json!("Reissue the discarded change.");
+    }
+    response
+}
+
 fn blocking_error_response(
     id: Value,
     message: &str,
@@ -1508,6 +1569,7 @@ fn blocking_error_response(
     });
     if let Some(publication) = blocker.publication {
         data["publication"] = json!(publication);
+        data["recovery"] = json!("hold");
     } else {
         data["prohibited_actions"] = json!([
             "diagnose",
@@ -1628,5 +1690,43 @@ mod blocker_response_tests {
         assert!(response["error"]["data"]
             .get("prohibited_actions")
             .is_none());
+    }
+}
+
+#[cfg(test)]
+mod paging_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_confirmed_discard_allows_reissue() {
+        let response = sync_error_response(json!(7), &tiber_git::Error::DiscardedUnpublished);
+        assert_eq!(response["error"]["data"]["recovery"], "reissue");
+        assert_eq!(response["error"]["data"]["reissue_required"], true);
+        let ambiguous = tiber_git::Error::Parse("event_transaction_discarded unconfirmed".into());
+        let response = sync_error_response(json!(7), &ambiguous);
+        assert_eq!(response["error"]["data"]["recovery"], "hold");
+        assert_eq!(response["error"]["data"]["reissue_required"], false);
+    }
+
+    #[test]
+    fn optional_pages_have_explicit_end_and_validate_bounds() {
+        assert!(page(&json!({}), &[1, 2]).unwrap().is_none());
+        let first = page(&json!({"limit":1}), &[1, 2]).unwrap().unwrap();
+        assert_eq!(
+            first["structuredContent"],
+            json!({"results":[1],"next_offset":1})
+        );
+        assert_eq!(
+            page(&json!({"offset":1}), &[1, 2]).unwrap().unwrap()["structuredContent"],
+            json!({"results":[2],"next_offset":null})
+        );
+        for invalid in [
+            json!({"limit":0}),
+            json!({"limit":101}),
+            json!({"offset":-1}),
+            json!({"offset":null}),
+        ] {
+            assert!(page(&invalid, &[1]).is_err());
+        }
     }
 }

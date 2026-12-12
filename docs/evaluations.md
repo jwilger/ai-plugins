@@ -45,13 +45,13 @@ sharing so a behavior run is a fresh local record.
 
 Default eval harness posture:
 
-- Codex execution: `openai:codex-sdk`, `gpt-6.1-sol` with
+- Codex execution: `openai:codex-sdk`, `gpt-6.2-sol` with
   `model_reasoning_effort=medium`, read-only sandbox, no approvals, streaming,
   deep tracing disabled, and isolated generated homes containing no plugins,
   the selected cases' deterministic plugin union, or the complete
   harness-specific catalog according to the behavior mode.
   Model-graded assertions independently default to
-  `gpt-6-astra` with high reasoning through the same SDK, so OpenAI model access
+  `gpt-6.3-astra` with high reasoning through the same SDK, so OpenAI model access
   goes through local Codex auth rather than `OPENAI_API_KEY`. Override the two
   roles separately with `CODEX_EVAL_MODEL` / `CODEX_EVAL_REASONING_EFFORT` and
   `CODEX_GRADER_MODEL` / `CODEX_GRADER_REASONING_EFFORT`.
@@ -84,3 +84,12 @@ assertion or rubric that would catch the behavior. Do not include secrets,
 credentials, auth headers, cookies, session ids, private keys, private client
 data, private repository names, internal hostnames, or raw proprietary source
 excerpts.
+
+### Comparing instruction cost
+
+Select distinct cases with a pipe-separated `EVAL_CASE_FILTER`. Match model,
+reasoning, credentials, provider composition and sample count across snapshots.
+Compare `response.tokenUsage.prompt` (including cached input) and inspect the
+tool trace for each lost success. Use three samples for reliability checks.
+The static byte ceilings in `scripts/check-context-budgets.py` guard eager
+context in CI. See [ADR 0030](adr/0030-behavior-checkpoints-and-context-budgets.md).

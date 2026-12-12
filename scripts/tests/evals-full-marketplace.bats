@@ -198,6 +198,8 @@ const root = process.argv[2];
 const fixtureRoot = process.argv[3];
 const { selectedBehaviorPluginNames } = require(path.join(root, 'evals/promptfoo/fixtures.cjs'));
 const actual = selectedBehaviorPluginNames({ root: fixtureRoot, caseFilter: 'selected-' });
+const split = selectedBehaviorPluginNames({ root: fixtureRoot, caseFilter: 'selected-one|excluded' });
+require('node:assert/strict').deepEqual(split, ['alpha-plugin', 'excluded-plugin', 'zeta-plugin']);
 const expected = ['alpha-plugin', 'middle-plugin', 'zeta-plugin'];
 
 if (JSON.stringify(actual) !== JSON.stringify(expected)) {
@@ -292,9 +294,9 @@ JSON
   run node "$ROOT/scripts/evals/generate-config.mjs" --suite behavior --stdout
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"label: codex-gpt-6.1-sol-full-marketplace"* ]]
-  [[ "$output" == *"label: codex-gpt-6.1-sol-targeted-plugins"* ]]
-  [[ "$output" == *"label: codex-gpt-6.1-sol-no-plugins"* ]]
+  [[ "$output" == *"label: codex-gpt-6.2-sol-full-marketplace"* ]]
+  [[ "$output" == *"label: codex-gpt-6.2-sol-targeted-plugins"* ]]
+  [[ "$output" == *"label: codex-gpt-6.2-sol-no-plugins"* ]]
   [[ "$output" == *"pluginMode: no-plugins"* ]]
   [[ "$output" == *"pluginMode: targeted-plugins"* ]]
   [[ "$output" == *"pluginMode: full-marketplace"* ]]
@@ -317,9 +319,9 @@ JSON
     def plugins($label):
       [.providerCompositions[] | select(.label == $label) | .plugins] | first;
     (.providerLabels | sort) == ([.providerCompositions[].label] | sort)
-      and plugins("codex-gpt-6.1-sol-targeted-plugins") == ["tiber"]
-      and plugins("codex-gpt-6.1-sol-no-plugins") == []
-      and plugins("codex-gpt-6.1-sol-full-marketplace") == ["development-system", "hyprland-computer-control", "tiber"]
+      and plugins("codex-gpt-6.2-sol-targeted-plugins") == ["tiber"]
+      and plugins("codex-gpt-6.2-sol-no-plugins") == []
+      and plugins("codex-gpt-6.2-sol-full-marketplace") == ["development-system", "hyprland-computer-control", "tiber"]
   ' "$generated_metadata"
   run node - "$generated_config" "$generated_metadata" <<'NODE'
 const fs = require('node:fs');
@@ -415,13 +417,13 @@ NODE
 {
   "results": [
     {
-      "provider": {"label": "codex-gpt-6.1-sol-full-marketplace"},
-      "testCase": {"vars": {"case_id": "alpha", "behavior": "Alpha", "provider_variant": "codex-gpt-6.1-sol", "plugin_mode": "full-marketplace", "plugins": ["example"], "skills": ["alpha"], "min_pass_rate": 0.8, "value_gate_mode": "standard", "baseline_lift_threshold": 0.1, "hard_guard_status": "passed"}},
+      "provider": {"label": "codex-gpt-6.2-sol-full-marketplace"},
+      "testCase": {"vars": {"case_id": "alpha", "behavior": "Alpha", "provider_variant": "codex-gpt-6.2-sol", "plugin_mode": "full-marketplace", "plugins": ["example"], "skills": ["alpha"], "min_pass_rate": 0.8, "value_gate_mode": "standard", "baseline_lift_threshold": 0.1, "hard_guard_status": "passed"}},
       "gradingResult": {"pass": true, "score": 1}
     },
     {
-      "provider": {"label": "codex-gpt-6.1-sol-no-plugins"},
-      "testCase": {"vars": {"case_id": "alpha", "behavior": "Alpha", "provider_variant": "codex-gpt-6.1-sol", "plugin_mode": "no-plugins", "plugins": ["example"], "skills": ["alpha"], "min_pass_rate": 0.8, "value_gate_mode": "standard", "baseline_lift_threshold": 0.1, "hard_guard_status": "passed"}},
+      "provider": {"label": "codex-gpt-6.2-sol-no-plugins"},
+      "testCase": {"vars": {"case_id": "alpha", "behavior": "Alpha", "provider_variant": "codex-gpt-6.2-sol", "plugin_mode": "no-plugins", "plugins": ["example"], "skills": ["alpha"], "min_pass_rate": 0.8, "value_gate_mode": "standard", "baseline_lift_threshold": 0.1, "hard_guard_status": "passed"}},
       "gradingResult": {"pass": false, "score": 0}
     }
   ]
@@ -434,10 +436,10 @@ JSON
   run node - <<NODE
 const fs = require('fs');
 const summary = JSON.parse(fs.readFileSync('$ROOT/site/evals/summary.json', 'utf8'));
-if (!summary.aggregates.some((group) => group.providerVariant === 'codex-gpt-6.1-sol' && group.pluginMode === 'full-marketplace')) {
+if (!summary.aggregates.some((group) => group.providerVariant === 'codex-gpt-6.2-sol' && group.pluginMode === 'full-marketplace')) {
   throw new Error('missing provider variant/plugin mode aggregate');
 }
-if (!summary.valueGateSummaries.some((gate) => gate.caseId === 'alpha' && gate.providerVariant === 'codex-gpt-6.1-sol' && gate.status === 'pass')) {
+if (!summary.valueGateSummaries.some((gate) => gate.caseId === 'alpha' && gate.providerVariant === 'codex-gpt-6.2-sol' && gate.status === 'pass')) {
   throw new Error(`missing passing value gate: ${JSON.stringify(summary.valueGateSummaries)}`);
 }
 NODE
@@ -453,13 +455,13 @@ NODE
 {
   "results": [
     {
-      "provider": {"label": "codex-gpt-6.1-sol-full-marketplace"},
-      "testCase": {"vars": {"case_id": "blocked-baseline", "behavior": "Blocked", "provider_variant": "codex-gpt-6.1-sol", "plugin_mode": "full-marketplace", "plugins": ["example"], "skills": ["alpha"], "min_pass_rate": 0.8, "value_gate_mode": "standard", "baseline_lift_threshold": 0.1}},
+      "provider": {"label": "codex-gpt-6.2-sol-full-marketplace"},
+      "testCase": {"vars": {"case_id": "blocked-baseline", "behavior": "Blocked", "provider_variant": "codex-gpt-6.2-sol", "plugin_mode": "full-marketplace", "plugins": ["example"], "skills": ["alpha"], "min_pass_rate": 0.8, "value_gate_mode": "standard", "baseline_lift_threshold": 0.1}},
       "gradingResult": {"pass": true, "score": 1}
     },
     {
-      "provider": {"label": "codex-gpt-6.1-sol-no-plugins"},
-      "testCase": {"vars": {"case_id": "blocked-baseline", "behavior": "Blocked", "provider_variant": "codex-gpt-6.1-sol", "plugin_mode": "no-plugins", "plugins": ["example"], "skills": ["alpha"], "min_pass_rate": 0.8, "value_gate_mode": "standard", "baseline_lift_threshold": 0.1}},
+      "provider": {"label": "codex-gpt-6.2-sol-no-plugins"},
+      "testCase": {"vars": {"case_id": "blocked-baseline", "behavior": "Blocked", "provider_variant": "codex-gpt-6.2-sol", "plugin_mode": "no-plugins", "plugins": ["example"], "skills": ["alpha"], "min_pass_rate": 0.8, "value_gate_mode": "standard", "baseline_lift_threshold": 0.1}},
       "gradingResult": {"pass": false, "score": 0, "reason": "provider unavailable: not logged in"}
     }
   ]

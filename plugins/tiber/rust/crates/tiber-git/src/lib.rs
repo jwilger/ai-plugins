@@ -10713,6 +10713,7 @@ pub struct TaskUpdate<'a> {
 
 #[derive(Debug)]
 pub enum Error {
+    DiscardedUnpublished,
     SshAuthentication,
     SigningFailed,
     PublicationBlocked {
@@ -10743,6 +10744,9 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::DiscardedUnpublished => formatter.write_str(
+                "tiber.parse_error event_transaction_discarded reissue_required=true workflow_blocked=true",
+            ),
             Self::SshAuthentication => formatter.write_str(
                 "tiber.ssh_authentication_failed source_redacted=true remediation=\"verify SSH agent credentials and SSH_AUTH_SOCK forwarding; rerun the installed configure-codex-mcp.py --apply for Codex; restart Codex from the current agent shell\"",
             ),
@@ -10826,7 +10830,7 @@ impl Error {
 
     fn sanitized_sync_source(&self) -> String {
         match self {
-            Self::SshAuthentication => self.to_string(),
+            Self::DiscardedUnpublished | Self::SshAuthentication => self.to_string(),
             Self::SigningFailed | Self::PublicationBlocked { .. } => self.to_string(),
             Self::CommandFailed {
                 program,
@@ -11015,10 +11019,7 @@ impl GitRepository {
             .map_err(|error| tiber_store_write_error(error, PUBLICATION_REQUIRED_ACTION))?;
         match outcome {
             SynchronizeOutcome::Current | SynchronizeOutcome::PublishedPending => Ok(()),
-            SynchronizeOutcome::DiscardedUnpublished => Err(Error::Parse(
-                "event_transaction_discarded reissue_required=true workflow_blocked=true"
-                    .to_string(),
-            )),
+            SynchronizeOutcome::DiscardedUnpublished => Err(Error::DiscardedUnpublished),
         }
     }
 

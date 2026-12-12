@@ -4,8 +4,8 @@ The [Pi release workflow](https://github.com/jwilger/ai-plugins/actions/workflow
 starts from `main` and an immutable `development-system-vX.Y.Z` native release.
 The versioned tag must point to the exact source commit with successful trunk
 CI. The workflow verifies native build attestations and smoke-tests the exact
-npm tarball on Pi 1.8.0 for Linux x86_64, starting with the 0.1.2 package.
-Older packages require the Pi 1.7.0 tooling from their tagged checkout.
+npm tarball on Pi 1.10.0 for Linux x86_64, starting with the 0.3.0 package.
+Older packages require the matching Pi tooling from their tagged checkout.
 With `publish` omitted or false, the workflow uploads the tested tarball and
 `SHA256SUMS` without writing to npm. Never move a tag or rebuild a tarball to
 replace a published version.

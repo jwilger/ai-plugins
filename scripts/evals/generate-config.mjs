@@ -376,7 +376,7 @@ defaultTest:
       text:
         id: openai:codex-sdk
         config:
-          model: "{{ env.CODEX_GRADER_MODEL | default('gpt-6-astra') }}"
+          model: "{{ env.CODEX_GRADER_MODEL | default('gpt-6.3-astra') }}"
           model_reasoning_effort: "{{ env.CODEX_GRADER_REASONING_EFFORT | default('high') }}"
           working_dir: ${quote(evalWorkspace)}
           sandbox_mode: read-only

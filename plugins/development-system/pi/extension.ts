@@ -36,12 +36,12 @@ function binding(ctx: ExtensionContext): string | undefined {
 
 const extension: ExtensionFactory = (pi) => {
   if (
-    (VERSION !== "1.7.0" && !/^1\.8\.(?:0|[1-9]\d*)$/u.test(VERSION)) ||
+    (VERSION !== "1.7.0" && !/^1\.(?:8|10)\.(?:0|[1-9]\d*)$/u.test(VERSION)) ||
     process.platform !== "linux" ||
     process.arch !== "x64"
   ) {
     throw new Error(
-      "Experimental Development System requires Pi 1.7.0 or a stable Pi 1.8.x release on Linux x86_64.",
+      "Experimental Development System requires Pi 1.7.0 or a stable Pi 1.8.x or 1.10.x release on Linux x86_64.",
     );
   }
 
@@ -128,12 +128,14 @@ const extension: ExtensionFactory = (pi) => {
     if (!isReviewAction(action) || !file?.startsWith("/") || !id)
       return {
         ok: false,
+        outcome: "held",
         message:
           "Bind a checkpoint and supply a valid action and absolute operator request path.",
       };
     if (activeReview)
       return {
         ok: false,
+        outcome: "held",
         message:
           "A terminal review operation is already running in this session.",
       };
@@ -181,15 +183,14 @@ const extension: ExtensionFactory = (pi) => {
       const result = await operate(ctx, action, file, true, signal);
       return {
         content: [{ type: "text", text: result.message }],
-        details: { action, ok: result.ok },
+        details: { action, ok: result.ok, outcome: result.outcome },
         isError: !result.ok,
       };
     },
   });
 
   pi.registerCommand("development-system-review", {
-    description:
-      "Review or deliver a bound checkpoint (review | finalize | ready | arm | squash | verify | close <absolute-request-file>)",
+    description: `Review or deliver a bound checkpoint (${reviewActions.join(" | ")} <absolute-request-file>)`,
     handler: async (args, ctx) => {
       const match = /^(\S+)\s+(\/[^\r\n]+)$/u.exec(args.trim());
       const result = await operate(ctx, match?.[1], match?.[2]);

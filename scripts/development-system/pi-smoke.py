@@ -29,8 +29,8 @@ from threading import Thread
 ROOT = Path(__file__).resolve().parents[2]
 DS = "pi-development-system"
 SYNTHETIC_DS = f"{DS}@0.0.0-smoke.synthetic"
-PREVIOUS_TIBER = "pi-tiber@1.6.0"
-TIBER = "pi-tiber@1.6.1"
+PREVIOUS_TIBER = "pi-tiber@1.6.1"
+TIBER = "pi-tiber@1.7.0"
 PUBLIC = "https://registry.npmjs.org"
 CHECKPOINT = "smoke-task"
 GATE = "causal-edit: implement smoke fixture"
@@ -402,14 +402,14 @@ def smoke(pi, repo, root, env, ds_pin, install, tiber_pin, pinned_upgrades):
     before = evidence()
     install(ds_pin)
     delivery_surface = int(ds_pin.split("@")[1].split(".")[1]) >= 2
-    installed_skills = SKILLS if delivery_surface else SKILLS - {"delivery"}
+    installed_skills = SKILLS | {"ci-failure-follow-up"} if delivery_surface else SKILLS - {"delivery"}
     with tui(pi, repo, env) as term:
         skills(term, installed_skills | OPTIONAL_SKILLS)
         term.expect(checkout + r"\s+No checkpoint bound\.")
         term.doctor(
             r"Project configuration: configured\.\s+development-discipline:[^\r\n]*\s+"
             r"tiber: required but not registered\. Install the independent companion with "
-            r"`pi install npm:pi-tiber@1\.6\.1`"
+            r"`pi install npm:pi-tiber@1\.7\.0`"
         )
         term.submit("Create the disposable smoke session.", r"Smoke session ready\.")
         if delivery_surface:
@@ -731,7 +731,7 @@ def main():
         parser.error("--version must be an exact stable semver")
     ds_pin = f"{DS}@{args.version}"
     pi = shutil.which("pi")
-    require(pi, "Pi 1.7.0 or stable Pi 1.8.x must be installed on PATH")
+    require(pi, "Pi 1.7.0, stable 1.8.x or stable 1.10.x must be installed on PATH")
     tarballs = {
         pin: path
         for pin, path in ((ds_pin, args.npm_tarball), (TIBER, args.tiber_tarball))
@@ -747,8 +747,8 @@ def main():
         env = isolated_environment(root)
         version = run(pi, "--version", cwd=root, env=env).strip()
         require(
-            re.fullmatch(r"1\.(?:7\.0|8\.(?:0|[1-9][0-9]*))", version),
-            f"Expected Pi 1.7.0 or stable Pi 1.8.x, found {version}",
+            re.fullmatch(r"1\.(?:7\.0|(?:8|10)\.(?:0|[1-9][0-9]*))", version),
+            f"Expected Pi 1.7.0, stable 1.8.x or stable 1.10.x, found {version}",
         )
         repo = root / "repo"
         origin = root / "origin.git"

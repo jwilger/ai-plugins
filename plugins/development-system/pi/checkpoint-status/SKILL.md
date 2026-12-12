@@ -21,5 +21,4 @@ Never recover or write a record as part of status reporting.
 Live source, lineage, and forge reconciliation were not performed. This
 status does not authorize an edit, a review claim, a commit, or a push. Pi
 reports unsupported gates as recorded; it does not silently move past them.
-For executing production review or delivery gates, use the supported Codex
-workflow and its live evidence checks.
+For supported actions use the delivery skill and development-system-review with explicit binding, a private operator request and interactive confirmation. Respect waiting and held results.

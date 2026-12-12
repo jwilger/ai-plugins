@@ -43,13 +43,22 @@ function validateLifecycle(body) {
     .map(({ message }) => message);
 }
 
-function isSystemMessage(system, cwd) {
+function isSystemMessage(system, cwd, { provider, model, modelName }) {
+  // Pi 1.10 renders the selected RPC model in its own system section.
+  const details =
+    modelName === model
+      ? `provider: ${provider}`
+      : `id: ${model}, provider: ${provider}`;
+  const expected = `<model>\nYou are powered by the model ${modelName} (${details}).\n</model>`;
+  const hasModel = Object.hasOwn(system.sections ?? {}, "model");
   return (
     system.role === "system" &&
     system.content === "" &&
     system.sections?.preamble === systemPrompt &&
     system.sections.cwd === `<cwd>\n${cwd}\n</cwd>` &&
-    Object.keys(system.sections).length === 2 &&
+    Object.keys(system.sections).length === (hasModel ? 3 : 2) &&
+    (!hasModel ||
+      (nonempty(modelName) && system.sections.model === expected)) &&
     !system.toolsAdded?.length
   );
 }
@@ -64,11 +73,11 @@ function isPacketMessage(user, expectedPrompt) {
   );
 }
 
-function verifyExchange(messages, cwd, prompt) {
+function verifyExchange(messages, cwd, prompt, route) {
   const [system, user, answer] = messages;
   if (
     messages.length !== 3 ||
-    !isSystemMessage(system, cwd) ||
+    !isSystemMessage(system, cwd, route) ||
     !isPacketMessage(user, prompt) ||
     answer.role !== "assistant"
   ) {
@@ -91,9 +100,13 @@ function isBoundRoute(answer, { provider, model, api }) {
 // exchange, not an identity or a completion claim in model-authored text.
 export function readReviewerEvents(
   events,
-  { sessionId, cwd, provider, model, api, input },
+  { sessionId, cwd, provider, model, api, input, modelName },
 ) {
-  const answer = verifyExchange(validateLifecycle(events), cwd, input);
+  const answer = verifyExchange(validateLifecycle(events), cwd, input, {
+    provider,
+    model,
+    modelName,
+  });
   if (
     !isBoundRoute(answer, { provider, model, api }) ||
     !Array.isArray(answer.content) ||
@@ -203,7 +216,7 @@ export async function runPiReviewer({
       }),
     };
     const input = wrapPacket(packet);
-    const { events, sessionId, api } = await exchangeReviewerRpc(
+    const { events, sessionId, api, modelName } = await exchangeReviewerRpc(
       process.execPath,
       [
         cli,
@@ -233,6 +246,7 @@ export async function runPiReviewer({
         provider,
         model,
         api,
+        modelName,
         input,
       }),
       inputDigest,

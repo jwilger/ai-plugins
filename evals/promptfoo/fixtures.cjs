@@ -70,7 +70,9 @@ function selectedBehaviorCases(options = {}) {
   const cases = loadBehaviorCases(options);
   const caseFilter = options.caseFilter;
   const selected = caseFilter
-    ? cases.filter((testCase) => testCase.case_id.includes(caseFilter))
+    ? cases.filter((testCase) =>
+        caseFilter.split("|").some((part) => testCase.case_id.includes(part)),
+      )
     : cases;
 
   if (selected.length === 0) {

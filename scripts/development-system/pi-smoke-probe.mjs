@@ -28,6 +28,16 @@ function deliveryResponse(messages) {
   if (!last) action = request[1] === "start" ? "review" : "verify";
   else {
     const output = last.content.map(({ text }) => text).join("\n");
+    if (
+      /WAITING_FOR_(?:MERGE|TRUNK_CI)/u.test(output) &&
+      last.details?.outcome !== "waiting"
+    )
+      throw new Error("Pending delivery must report waiting");
+    if (
+      output.includes("GitHub refused auto-merge") &&
+      last.details?.outcome !== "confirmation-required"
+    )
+      throw new Error("Direct squash requires a new confirmation");
     if (last.isError)
       return [{ type: "text", text: `Synthetic delivery stopped: ${output}` }];
     if (
@@ -172,9 +182,7 @@ export default function (pi) {
                     name: "codemode",
                     arguments: {
                       code: `
-const entry = ALL_TOOLS.find(({name}) => /^mcp__development_discipline__.*setup_preview$/.test(name));
-if (!entry) throw new Error("Preview tool not found");
-const result = await tools[entry.name]({});
+const result = await tools.mcp__development_discipline__setup_preview({});
 if (result.isError) throw new Error(JSON.stringify(result.content));
 text(result.structuredContent ?? JSON.parse(result.content[0].text));`,
                     },

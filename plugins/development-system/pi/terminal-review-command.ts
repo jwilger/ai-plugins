@@ -1,5 +1,6 @@
 import {
   getPackageDir,
+  VERSION,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { join } from "node:path";
@@ -131,7 +132,12 @@ async function reportAutoMerge(
     input: { ...request.input, native, signal },
   });
   if (result.outcome === "offer-direct-squash")
-    return "GitHub refused auto-merge because the PR is already mergeable. No merge requested. Use the separate squash action to review and confirm a direct squash merge.";
+    return {
+      outcome: "confirmation-required",
+      ok: true,
+      message:
+        "GitHub refused auto-merge because the PR is already mergeable. No merge requested. Use the separate squash action to review and confirm a direct squash merge.",
+    };
   return result.outcome === "already-armed"
     ? "Squash auto-merge was already armed for the reviewed PR. No new request was sent."
     : "Squash auto-merge armed for the reviewed PR. Landing and task closure are not confirmed.";
@@ -150,7 +156,11 @@ async function reportLanded(
     ...request,
     input: { ...request.input, native, signal },
   });
-  return describeLanding(result);
+  return {
+    message: describeLanding(result),
+    ok: true,
+    outcome: result.pending ? "waiting" : "completed",
+  };
 }
 
 function describeLanding(result: { pending?: string; landed?: string }) {
@@ -174,7 +184,11 @@ async function reportDirectSquash(
     ...request,
     input: { ...request.input, native, signal },
   });
-  return describeLanding(result);
+  return {
+    message: describeLanding(result),
+    ok: true,
+    outcome: result.pending ? "waiting" : "completed",
+  };
 }
 
 async function reportClosure(
@@ -269,7 +283,11 @@ export async function terminalReviewCommand(
     fromTool?: boolean;
   },
 ) {
-  const report = (message: string, ok: boolean) => ({ message, ok });
+  const report = (
+    message: string,
+    ok: boolean,
+    outcome = ok ? "completed" : "held",
+  ) => ({ message, ok, outcome });
   if (!canOperate(ctx, fromTool))
     return report(
       "Terminal review requires a trusted interactive Pi session with operator confirmation.",
@@ -286,22 +304,32 @@ export async function terminalReviewCommand(
         signal,
       }))
     )
-      return report("Operator did not confirm; no operation started.", false);
+      return report(
+        "Operator did not confirm; no operation started.",
+        false,
+        "confirmation-required",
+      );
     if (signal.aborted || !canOperate(ctx, fromTool) || !stillBound())
       return report(
         "Session or checkpoint binding changed; operation stopped.",
         false,
       );
     const review = action === "review" || action === "pre-open-review";
-    if (!review && action !== "finalize")
-      return report(
-        await deliveryReporters[action](ctx, request, signal),
-        true,
-      );
+    if (!review && action !== "finalize") {
+      const response = await deliveryReporters[action](ctx, request, signal);
+      return typeof response === "string" ? report(response, true) : response;
+    }
     const routes = review
       ? terminalReviewCredentials(request.routes, process.env)
       : request.routes;
-    const cli = review ? join(getPackageDir(), "dist", "cli.js") : undefined;
+    const cli = review
+      ? join(
+          getPackageDir(),
+          "dist",
+          ...(VERSION.startsWith("1.10.") ? ["bundle"] : []),
+          "cli.js",
+        )
+      : undefined;
     ctx.ui.setStatus(
       "development-system-review",
       review ? "Independent terminal review…" : "Finalizing terminal review…",
@@ -313,7 +341,13 @@ export async function terminalReviewCommand(
           runTerminalReviewAssignment({ ...assignment, routes, cli }),
       },
     );
-    return report(describePhase(result, action === "pre-open-review"), true);
+    return report(
+      describePhase(result, action === "pre-open-review"),
+      true,
+      ["planned", "round-submitted"].includes(result.phase ?? "")
+        ? "waiting"
+        : "completed",
+    );
   } catch (error) {
     const text = error instanceof Error ? error.message : "";
     const safe =

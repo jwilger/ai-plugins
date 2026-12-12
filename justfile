@@ -117,6 +117,7 @@ worktree-teardown path:
 
 # Marketplace manifest + formatting validation.
 validate-marketplace:
+    python3 scripts/check-context-budgets.py
     scripts/evals/ensure-node-deps.sh
     jq empty .agents/plugins/marketplace.json
     find plugins -path '*/plugin.json' -exec jq empty {} \;

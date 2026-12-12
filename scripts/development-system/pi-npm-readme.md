@@ -1,13 +1,13 @@
 # Development System for Pi (experimental)
 
-`pi-development-system` is a separately versioned Pi package for **Pi 1.8.x
-or Pi 1.7.0 on Linux x86_64**. It bundles the Development Discipline executable and a limited
+`pi-development-system` is a separately versioned Pi package for **Pi 1.10.x,
+Pi 1.8.x or Pi 1.7.0 on Linux x86_64**. It bundles the Development Discipline executable and a limited
 set of shared Development System guidance. It does not need Codex, a startup
 download, or a persistent MCP configuration.
 
 ## Requirements and availability
 
-Use a stable Pi 1.8.x release or Pi 1.7.0 with its built-in MCP support enabled.
+Use stable Pi 1.10.x, 1.8.x or 1.7.0 with its built-in MCP support enabled.
 The shared helpers need Bash, Git, Node.js (Pi requires 22.19 or later), and `jq`.
 Applying approved Git hook configuration also requires Lefthook and the project
 tools selected in setup.
@@ -19,7 +19,7 @@ uses shared Tiber receipt publication, not the companion server.
 Do not assume the npm pin is available from a local artifact. **Only after** the
 release has been published on the `experimental` dist-tag and that exact public
 pin has been verified in a clean Pi profile, install it with
-`pi install npm:pi-development-system@0.2.0`. Restart Pi in the intended Git
+`pi install npm:pi-development-system@0.3.0`. Restart Pi in the intended Git
 checkout and check `/development-system doctor` and `/mcp` for the
 session-scoped `development-discipline` server and any reported override.
 When Pi denies project trust, the adapter does not register the server or
@@ -189,30 +189,30 @@ The deterministic pack fixture checks the packaging contract, not Pi runtime
 or public availability.
 
 To check pinned replacements before publication, run this from the
-repository with Pi 1.8.x on `PATH`:
+repository with Pi 1.10.x on `PATH`:
 
 ```shell
 nix develop -c python3 scripts/development-system/pi-smoke.py \
-  --npm-tarball /path/to/pi-development-system-0.2.0.tgz --version 0.2.0 --pinned-upgrades
+  --npm-tarball /path/to/pi-development-system-0.3.0.tgz --version 0.3.0 --pinned-upgrades
 ```
 
 This opt-in smoke uses disposable profiles, a loopback registry for the local
-candidate, and the public `pi-tiber@1.6.0` and `pi-tiber@1.6.1` pins. It uses
+candidate, and the public `pi-tiber@1.6.1` and `pi-tiber@1.7.0` pins. It uses
 `pi install` with each new exact pin, not `pi update`. It replaces the
 manifest-only **synthetic** Development System predecessor with the candidate,
 then replaces the real Tiber pin. It checks the other pin, local and remote Git
 refs, the Tiber board, the bound checkpoint and Pi session, and MCP settings
 across each replacement. This does not test migration from a published
 Development System release or verify public availability of the candidate;
-`--public --version 0.2.0` is the separate post-publication install/remove smoke.
+`--public --version 0.3.0` is the separate post-publication install/remove smoke.
 
 To exercise linked-PR review and delivery with the exact packaged binary, use
-an installed Pi 1.8.x package directory (containing `dist/cli.js`) and a local
+an installed Pi 1.10.x package directory (containing `dist/bundle/cli.js`) and a local
 Tiber CLI:
 
 ```shell
 nix develop -c python3 scripts/development-system/pi-linked-review-smoke.py \
-  --npm-tarball /path/to/pi-development-system-0.2.0.tgz --version 0.2.0 \
+  --npm-tarball /path/to/pi-development-system-0.3.0.tgz --version 0.3.0 \
   --tiber /path/to/tiber --pi-package /path/to/installed/pi-coding-agent
 ```
 

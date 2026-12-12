@@ -26,10 +26,10 @@ make_codex_eval_fixture() {
 {
   "providerVariants": [
     {
-      "id": "codex-gpt-6.1-sol",
+      "id": "codex-gpt-6.2-sol",
       "provider": "openai:codex-sdk",
       "modelEnv": "CODEX_EVAL_MODEL",
-      "defaultModel": "gpt-6.1-sol",
+      "defaultModel": "gpt-6.2-sol",
       "reasoningEffortEnv": "CODEX_EVAL_REASONING_EFFORT",
       "defaultReasoningEffort": "medium"
     }
@@ -137,9 +137,9 @@ for (const route of routes) {
   run node "$GENERATOR" --suite behavior --stdout
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"model: \"{{ env.CODEX_EVAL_MODEL | default('gpt-6.1-sol') }}\""* ]]
+  [[ "$output" == *"model: \"{{ env.CODEX_EVAL_MODEL | default('gpt-6.2-sol') }}\""* ]]
   [[ "$output" == *"model_reasoning_effort: \"{{ env.CODEX_EVAL_REASONING_EFFORT | default('medium') }}\""* ]]
-  [[ "$output" == *"model: \"{{ env.CODEX_GRADER_MODEL | default('gpt-6-astra') }}\""* ]]
+  [[ "$output" == *"model: \"{{ env.CODEX_GRADER_MODEL | default('gpt-6.3-astra') }}\""* ]]
   [[ "$output" == *"model_reasoning_effort: \"{{ env.CODEX_GRADER_REASONING_EFFORT | default('high') }}\""* ]]
 }
 
@@ -248,7 +248,7 @@ JSON
   run env EVAL_CASE_FILTER=codex-only-case node "$FIXTURE_TMP/scripts/evals/generate-config.mjs" --suite behavior --stdout
 
   [ "$status" -eq 0 ]
-  [[ "$output" == *"codex-gpt-6.1-sol-targeted-plugins"* ]]
+  [[ "$output" == *"codex-gpt-6.2-sol-targeted-plugins"* ]]
 }
 
 @test "generated canary config is separate from natural behavior scenarios" {

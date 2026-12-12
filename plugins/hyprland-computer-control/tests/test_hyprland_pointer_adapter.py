@@ -392,3 +392,13 @@ class HelperLifecycleTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ObservationConsumption(unittest.TestCase):
+    def test_cancellation_does_not_restore_an_attempt(self):
+        with tempfile.TemporaryDirectory() as runtime:
+            with self.assertRaises(KeyboardInterrupt):
+                MODULE.claim_observation(runtime, "a" * 32)
+                raise KeyboardInterrupt
+            with self.assertRaisesRegex(MODULE.AdapterError, "already attempted"):
+                MODULE.claim_observation(runtime, "a" * 32)
+            MODULE.claim_observation(runtime, "b" * 32)

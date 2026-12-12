@@ -103,6 +103,12 @@ fi
 # Only the typed operation retains review evidence and derives its source binding.
 # Compatibility records may preserve or invalidate that credit, never mint it.
 if ! $operation_mode; then
+  if tail -c +15 "$candidate" | jq -e '.state=="committed" or .gates.exact_identity_verification_receipt.outcome=="pass"' >/dev/null; then
+    [[ -f $target ]] && jq -e -s '.[0].snapshot == .[1].snapshot and .[0].delivery.commit_oid == .[1].delivery.commit_oid and .[0].gates.exact_identity_verification_receipt == .[1].gates.exact_identity_verification_receipt' <(tail -c +15 "$target") <(tail -c +15 "$candidate") >/dev/null || {
+      echo "commit verification requires a typed transition" >&2
+      exit 3
+    }
+  fi
   for review_field in terminal_review_receipt increment_review_receipt; do
     proposed_review=$(tail -c +15 "$candidate" | jq -c --arg field "$review_field" '.gates[$field] // null')
     current_review=null
@@ -166,6 +172,9 @@ if [[ -e $target ]]; then
       $proposed.ci.runs == $current.ci.runs
     elif ($current.next_action | test("^(causal-edit|rewrite-invalid-test): \\S")) then
       remediation_result
+    elif $typed and $operation == "legacy-retest" then
+      $current.state == "passing-awaiting-gates-or-review" and
+      passing("lightweight-review") and remediation_result
     elif $current.next_action == "lightweight-review" then
       gate_failure("lightweight-review") or
       ((passing("fast-gate") or passing("commit-through-pre-commit-hook")) and

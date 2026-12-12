@@ -18,7 +18,7 @@ import tempfile
 
 
 PACKAGE = "pi-development-system"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 PLUGIN = "plugins/development-system/"
 BINARY = "development-discipline-mcp"
 REPOSITORY = "https://github.com/jwilger/ai-plugins"
@@ -31,6 +31,7 @@ LICENSE
 plugin.json
 bin/development-system
 lib/installed-binary.sh
+scripts/workflow.sh
 scripts/checkpoint-operations.mjs
 scripts/checkpoint-record.jq
 scripts/check-architecture-policy.mjs
@@ -82,6 +83,10 @@ skills/eval-case-reporting/SKILL.md
 skills/model-routing/SKILL.md
 skills/model-routing/references/runtime-mappings.md
 skills/development-workflow/references/checkpoint-operations.md
+skills/development-workflow/references/checkpoint-metadata.md
+skills/development-workflow/references/checkpoint-compatibility.md
+skills/development-workflow/references/checkpoint-ci.md
+skills/delivery/references/pi.md
 components/development-discipline/skills/ci-failure-follow-up/SKILL.md
 components/development-discipline/skills/ci-failure-follow-up/references/trunk-wip-recovery.md
 components/development-discipline/skills/delivery-workflow/SKILL.md

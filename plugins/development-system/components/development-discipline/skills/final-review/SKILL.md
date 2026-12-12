@@ -59,13 +59,9 @@ terminal-success CI for that exact delivered SHA. Local-only final review uses
 the recorded local identity without publication. PR/MR final review may precede
 readiness after authorized branch publication.
 
-Commit small, coherent passing increments extremely frequently in every delivery mode; do not wait for a feature, vertical slice, or final MVP to be complete. Direct-to-trunk pushes go to origin’s configured trunk; PR/MR pushes go to the selected branch; local-only commits stay local. An explicit no-commit instruction takes precedence and uses the reviewed snapshot route. Each commit runs the configured pre-commit checks at minimum, preserves signing and exact source/message/signature verification, and receives proportional independent review before trunk publication. Review the actual increment and its affected dependencies; unfinished acceptance criteria for later increments are not publication blockers unless the current increment breaks an existing contract. Keep required CI gates and record the exact pushed SHA. Supporting commits are progress toward a slice, not delivered user value. Continue completing usable vertical slices regularly and perform scope-complete final review and acceptance before claiming feature or MVP completion.
+Follow the delivery-workflow contract for signed green increments, independent review before trunk or ready PR, and exact-SHA CI.
 
-In direct-to-trunk mode, use one checkout on the configured trunk branch and push directly to origin’s trunk. Do not create a branch, linked worktree, or parallel source checkout unless the user explicitly authorizes a different approach. Serialize mutable work in that checkout, including CI repair; read-only reviewers may inspect it. Use affected independent review for each increment rather than accumulating a completed local batch for one eventual publication review. Keep the immutable task-start baseline for final acceptance while recording each increment’s reviewed scope and exact identity separately.
-
-In PR/MR mode, an authorized initial branch push may collect exact-SHA CI, but open a ready PR/MR only after current independent review passes for that exact candidate. Creating a draft or converting a ready request to draft requires an explicit instruction from the user in this session for that specific PR/MR. Before pushing a repair to a linked PR/MR, confirm auto-merge is off and verify enforced server-side protection prevents the replacement head from inheriting stale approval, CI, or merge eligibility. Stop before pushing if any protection is unavailable or unverifiable. During authorized delivery of an existing draft, honor any instruction in this session to keep that specific request in draft. Otherwise confirm the exact independently reviewed head before marking it ready, then re-read the PR and head. If readiness cannot be confirmed or the head changed, stop delivery; a changed head needs fresh review before arming or merging. The forge enforces merge rules. Renew affected review before enabling auto-merge or entering a merge queue. Local-only work remains local and uses the authorized commit or no-commit evidence route. In all modes, source, dependency, baseline, scope, or conflict-resolution changes invalidate affected evidence; metadata-only changes require exact identity verification. Required remote CI follows push, and a failure preempts unrelated work through CI recovery. Neither passing CI nor forge approval substitutes for required independent review.
-
-When explaining this boundary, explicitly state that every source-changing remediation
+Every source-changing remediation
 checkpoint requires causal repair, immediate focused tests and fresh lightweight review, commits through
 the installed Lefthook pre-commit gate, verifies the exact commit, message and
 signature, and performs its authorized push through the installed pre-push gate.
@@ -123,196 +119,9 @@ PR, merge, or readiness claim. Disclose that enforcement is unavailable and
 stop before claiming completion. Read `references/mcp-protocol.md` only for MCP
 arguments, model routing, verifier details, or packaging fallback.
 
-## Scope-Growth Guardrail
-
-Tell the initial risk assessment and `final_review.plan` whether the reviewed
-work is `review_lifecycle: landed` or `unlanded`; the coordinator propagates it
-through delta reassessment. When reviewing a child created from a prior split,
-also pass its contract-bound `split_lineage` (root and parent work item IDs,
-generation, and source diff hash). Generation one is the maximum: a
-generation-one child cannot split recursively, even after its diff changes.
-
-For unlanded work, the risk scout must set `split_required: true` when the ticket
-meets either predicate below:
-
-- `new-subsystem`: scope added beyond the original request or acceptance
-  criteria crosses a runtime, ownership, or delivery boundary and can ship with
-  its own acceptance criteria plus build, test, and shipping mechanisms.
-- `unusually-broad-diff`: the work contains at least two internally cohesive,
-  low-coupling increments that can be accepted and shipped independently.
-  File count, path count, generated churn, or diff size alone never satisfies
-  this predicate.
-
-If the scout cannot construct valid independently shippable candidates, it must
-not assert either trigger merely because review is large; use risk-selected
-review batching instead. When a predicate is met, name the corresponding
-`scope_growth_triggers`, give a nonblank split rationale, and propose 2-16
-`split_candidates`.
-Every candidate needs a stable ID, title, normalized scope paths, independent
-acceptance criteria, an independently shippable reason, and structured
-`delivery_boundaries` proving distinct build, test, and shipping mechanisms.
-Paths, path aliases, or synthetic path-filtered diffs are not delivery-boundary
-evidence. Candidate ownership cannot fully overlap, and their combined paths
-must cover the changed-file inventory. A candidate is cohesive when its paths
-serve one acceptance contract; candidates are low-coupling when one can build,
-test, and ship without the other's unfinished behavior.
-
-The coordinator persists a contract-bound `scope_split_hold`. The hold means
-exactly: it returns no assignments, the review remains incomplete, and no later
-advance or weakened same-session replan can bypass confirmation. It
-returns
-`split_confirmation_required` with a bounded preview; tracker mutation and
-blocking dependencies remain unauthorized. Show that exact preview to the
-user. Call `final_review.confirm_split` only after explicit user confirmation;
-standing execution approval never confirms a split.
-
-These invariants are non-bypassable:
-
-- Reject weakened same-session replanning while the hold is active.
-- Never infer split confirmation from standing execution approval.
-- Reject every recursive child split, even after the child's diff changes.
-- Reject a risk plan that selects no deep-review lens.
-- Require each currently pending selected responsibility and assigned verifier. Normalize schema, lifecycle, provenance, and coverage failures as bounded non-clean results inside the authoritative `final_review.advance` transition. Under v3, replace invalid assignments without credit, preserving independently valid peers. A malformed v3 verifier replaces adjudication and retains authenticated source results without counting them as fresh samples.
-- For retained v2, explicitly describe **bounded classification inside authoritative `final_review.advance`**: the coordinator bounds and classifies schema-invalid lens evidence, invalid caller attestations, and malformed/provenance-invalid verifier evidence before recording the non-clean transition. It clears both `clean_streak` and durable verified-clean evidence, closes any pending verifier, and advances to a fresh iteration with the complete selected lens set. No corrected retry preserves the old streak or frozen verifier assignment. Three new consecutive complete finding-free iterations remain required. The v3 adjudication-only replacement does not apply.
-- Require complete applicable independent coverage. Each selected responsibility
-  normally needs one genuine fresh-context result. Additional samples require the
-  concrete consequential risk, residual uncertainty, scope, and count rationale
-  recorded by the independent risk scout.
-- Repairs invalidate affected behavior, dependencies, and checks. Preserve proven
-  unaffected peer receipts with their original source identities and a current
-  applicability proof. A whole reset requires independently recorded whole-scope
-  impact or unisolatable shared provenance.
-- Independently rejected or properly dispositioned report-only findings remain
-  visible without a ritual finding-free rerun. Confirmed correctness/acceptance,
-  security, safety, verification, and delivery blockers remain required work;
-  caller defense alone never closes an independent obligation.
-- Malformed assigned evidence earns zero credit. Execute the exact fresh pending
-  assignments returned by the coordinator. A failed v3 verifier replaces adjudication
-  over frozen targets while valid source-review peers remain usable.
-
-Use `delivery-tickets` by default, which forbids blocking dependencies. Use
-`delivery-tickets-with-blocking-dependencies` only when the user confirms it
-and supplies a concrete causal prerequisite—not administrative review ordering.
-
-For already-landed work, broadness authorizes retrospective review batching
-only. It does not authorize delivery decomposition, tracker tickets, or a
-review-only branch. Never manufacture or push synthetic review-only branches,
-create recursive split tickets, or use Tiber `blocks` relationships for
-administrative review. Review batches stay inside the original work item; only
-a concrete unresolved defect or unfinished independently deliverable change may
-become a follow-up ticket.
-
-## Medium-Risk Review Budget
-
-For a medium-risk session, the coordinator records a server-timed 75-minute
-checkpoint. Apply this contract when `advance_kind` is
-`review_budget_checkpoint`:
-
-- The coordinator has already persisted the submitted review or delta findings
-  to authoritative state and returned no further reviewer assignments.
-- Assess progress against the approved goal. When required repairs or fresh independent
-  reviews remain and no human decision is necessary, call
-  `final_review.continue_review` with the returned `state_ref`, a stable
-  `operation_id`, and a concrete `rationale`. This records the assessment and
-  opens another 75-minute window. It preserves blockers, clean-round credit,
-  required lens coverage, and the original start time. Retry the exact same
-  request after an interrupted response; changed requests need a new operation ID.
-- Stop for a human only when a specific unresolved decision or action requires
-  one. Record that dependency explicitly. A locked signing agent blocks the
-  signing operation; continue independent authorized work that can still progress.
-- `ship`, `split`, and `escalate` remain explicit choices through
-  `final_review.advance` with unchanged `current_diff_hash`, empty `lens_results`,
-  and one `review_budget_decision`. `split` is available only for unlanded
-  reviews and requires two distinct ticket references. Escalation requires a
-  concrete escalation reference; elapsed time alone is not a human dependency.
-- Reject `ship` until every planned increment and acceptance criterion is
-  delivered, every blocking finding is resolved, and the durable review state
-  contains complete valid independent coverage and all required consequential-risk samples. For
-  direct-to-trunk or PR/MR mode, also require terminally successful CI for the
-  exact final-reviewed pushed SHA with no current completed failed job. For
-  local-only mode, instead require fresh readiness evidence bound to the exact
-  final-reviewed local identity and require no remote CI. Once valid, `ship` is
-  terminal and schedules no more reviewers.
-- `split` preserves its explicit hold. A legacy `escalate` hold can be resolved
-  with `final_review.continue_review` plus `recovery_reference` explaining why
-  the recorded dependency is resolved. This resumes the existing obligations;
-  it grants no review or verification credit.
-
 ## Scope
 
-Resolve the reviewed diff from the user's requested scope. Always check current
-branch and worktree status first. Use the full immutable `baseline_commit`
-captured before the ticket's first commit or push. Do not resolve a movable base
-again when final review starts: incremental pushes may already have advanced it
-past part or all of the ticket. If the ticket-start baseline was not recorded
-and the named base may have moved, stop rather than claiming a complete final
-review.
-
-| User asks for                  | Review scope                                            |
-| ------------------------------ | ------------------------------------------------------- |
-| No explicit base               | ticket-start baseline to the complete tracked worktree  |
-| Uncommitted changes            | ticket-start baseline to the complete tracked worktree  |
-| Since a branch, tag, or commit | that ref to the complete tracked worktree               |
-| Existing PR/MR                 | PR/MR base to the checked-out complete tracked worktree |
-
-Run this argv vector from the project root to inspect content, replacing
-`<baseline-commit>` with that full ticket-start OID for both base and
-uncommitted scope:
-
-```text
-["git","diff","--find-renames","--find-copies","--end-of-options","<baseline-commit>","--"]
-```
-
-Discover exact tracked paths from the same one-revision surface with:
-
-```text
-["git","diff","--name-only","-z","--find-renames","--find-copies","--end-of-options","<baseline-commit>","--"]
-```
-
-Parse its NUL-delimited records as exact paths; never derive names from the
-human-readable content diff. Also run
-`["git","status","--short","-z","--untracked-files=all"]`, parse its
-porcelain-v1 `-z` output without display unquoting: each primary record is two
-status bytes plus one space followed by the raw path. Remove only that three-byte
-prefix. When either status byte is `R` or `C`, consume the following NUL field as
-the source path; `-z` emits destination then source and omits `->`. Retain the
-actual destination and source paths, never status bytes or separators, and
-inspect declared in-scope untracked files directly because Git diff omits their
-content. Merge and exact-byte-deduplicate the tracked-diff and status paths to
-derive the complete `changed_files` inventory. A clean status does not make base
-scope empty when the branch contains committed changes. Resolve `<plugin-root>`
-as the development-discipline plugin directory containing this skill, then
-derive `diff_hash` only with the bundled helper:
-
-```text
-["bash","<plugin-root>/scripts/final-review-scope-hash.sh","--project-root","<project-root>","--scope","base","--base","<base>","--baseline-commit","<baseline-commit>","--changed-files-from","<nul-inventory-file>"]
-```
-
-Write every exact changed path to a temporary NUL-delimited inventory file, in
-any order, and pass only that file path through `--changed-files-from`; never
-expand the inventory into helper argv. Delete the temporary file after the hash
-call. For uncommitted scope, use `--scope uncommitted`, omit `--base`, and keep
-the same ticket-start `--baseline-commit`. The helper rejects symbolic or
-abbreviated baselines, then deterministically sorts and chunks the inventory and
-binds the exact baseline, base-to-index diff, index-to-worktree diff, and current
-content of the declared paths, including untracked files. Pass that same
-`baseline_commit` to `final_review.assess_risk` and the risk-planned
-`final_review.plan`. Use the helper's exact stdout as `diff_hash`; stop if it
-fails. Re-resolve the inventory, rewrite the NUL-delimited file, and
-rerun the helper immediately before every `final_review.advance` call. Do not
-substitute a triple-dot, index-only, bare worktree, caller-invented hash, or
-path-per-argument invocation; those can omit scope or fail at valid large-scope
-sizes.
-
-If the base is ambiguous, infer the safest local scope and state it. Do not
-review excluded local dirt; disclose it before any readiness claim. Capture the
-changed files/diff hash plus the request, acceptance criteria, explicit concerns,
-and prior defenses. When an accepted defense predates this MCP session, include
-it in `final_review.plan` as a bounded `prior_defenses` entry with exact `id`,
-`lens`, `decision` (`defended` or `accepted-risk`), and a `defense` containing
-at least one non-whitespace character.
-The MCP binds imported defenses into the initial contract and gives each one to
-the matching first-iteration lens. Do not rely on conversation context alone.
+Bind review to the exact source and immutable ticket baseline. Follow [scope identity](references/scope-identity.md) when preparing or changing review inputs. For growth, splits and medium-risk budget decisions use the [scope guardrail](references/scope-growth.md). For disputed findings and retained evidence use [independent rejection and yield](references/rejection.md).
 
 ## Default Lenses
 
@@ -419,8 +228,7 @@ separately verify every actual acceptance criterion. Completion still requires
 `final_review.advance` to report completion with no unresolved blocking caused
 or worsened CRITICAL/MAJOR security or human-safety finding.
 
-When explaining an out-of-scope disposition, explicitly state every invariant:
-record the finding and honest disposition; preserve independently valid unaffected
+For out-of-scope findings, record the disposition. Preserve independently valid unaffected
 coverage under v3 and replace only invalid or affected obligations. V2 retains its
 recorded full-round recovery. Separately verify the ticket's actual acceptance criteria; and require `final_review.advance` to
 report complete valid independent coverage with no
@@ -551,66 +359,3 @@ Before PR creation, merge, or readiness claims, report the scope/baseline,
 lenses, fixes/defenses/remaining risk, the selected unrelated-finding
 disposition and its out-of-scope report, risk-selected pass evidence, the final
 blocking-finding status, and verification commands/outcomes.
-
-## Independent rejection evidence and review yield
-
-Inspect `resolution_history` in each reviewer packet. It retains independently
-rejected findings with exact finding/lens identity, rationale, checked evidence,
-assumptions, verifier provenance, reviewed scope, and source dependency identities.
-Reuse the stable identity for the same failure path; wording similarity does not
-establish a duplicate. An unsupported repeat remains a raw non-clean allegation
-and a duplicate, without renewed escalation or verifier work.
-
-To challenge a retained resolution, include `resolution_reopen` in the finding
-with its exact `resolution_id`, `reason` (`contradictory-evidence`,
-`relevant-change`, or `incomplete-prior-verification`), `explanation` of why the
-prior resolution no longer holds, and concrete `evidence_ref`. The challenge
-requires independent adjudication. Source dependency changes invalidate reuse;
-unrelated documentation changes do not. Missing historical dependency evidence
-cannot establish reusable rejection credit.
-
-When a carried previously rejected finding has actually changed source
-dependencies, submit the preserved complete `lens_results` unchanged. The host
-observes the current dependency identities and returns `verifier_required`
-for independent reverification of the historical finding. This is not a new
-reviewer allegation: do not edit a completed clean result or invent
-`resolution_reopen` evidence to make the verifier eligible. Preserve the original
-baseline and authoritative `state_ref`; use only the returned assignment.
-After the fresh verifier closes, resubmit the same review request with its real
-`verifier_result` and lifecycle attestation. A rejection can refresh reusable
-resolution evidence only with all actually checked dependency identities; a
-confirmed or uncertain result leaves the finding open. Stale assignments,
-invented blobs and incomplete results remain invalid. Finding-free submitted
-rounds retain normal clean credit after successful adjudication; a newly
-submitted allegation still makes its round non-clean even if later rejected.
-V3 completion uses valid scoped coverage and justified samples. A retained v2 session still requires its recorded three complete clean rounds until explicit migration.
-
-Independent verifiers rejecting a finding should name the concrete evidence in
-`causality_evidence`, state the rationale and actually checked `assumptions`,
-and supply all actual repository-relative `dependency_blobs` as Git
-`mode:blob-OID` identities. The host re-observes them; invented identities fail.
-Do not omit a dependency merely to make a resolution survive a relevant change.
-The caller adds the real assigned model and fresh/closed lifecycle attestations
-only after the independent verifier has completed.
-
-Use `final_review.yield_report` with the current `state_ref` to report actual
-completed lens rounds separately from coordinator iteration, delta and reset
-bookkeeping. Report raw allegations separately from confirmed defects,
-duplicates, independent rejections, reopenings, and verified repairs. Each
-round binds its counts to the reviewed scope, shows source changes, and returns
-evidence references. Inspect a reference with `final_review.evidence`; do not
-infer counts from iteration numbers or filtered bucket totals. Legacy evidence
-that was never retained is unavailable, not zero. An all-clean round supplies
-required scrutiny; its yield never changes the review policy automatically.
-Report `review_counts` (submitted, accepted, malformed) and `round_attempts`
-separately from eligible completed rounds. Inspect the round's `review_attempts`
-for each reviewer's submitted status, native disposition, assigned key, scope
-binding and caller model/lifecycle attestations, including clean reviewers and
-accepted peers of a malformed report. Concrete `actual_model` is unavailable;
-never substitute the attested `model_role`. When full review counts are null,
-label `observed_review_counts` as retained evidence only and state the missing
-legacy/pruned coverage.
-A malformed findings container leaves raw allegation totals null while bounded
-reviewer attempts remain inspectable; label `retained_raw_allegations` as a
-partial count. An absent submitted status is unavailable, even when the native
-disposition is malformed.

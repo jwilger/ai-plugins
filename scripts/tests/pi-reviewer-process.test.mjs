@@ -78,6 +78,20 @@ test("uses the completed message and provider-reported identity", () => {
   });
 });
 
+test("Pi 1.10 model section must match the selected route without additions", () => {
+  const events = stream();
+  const sections = events[0].message.sections;
+  const selected = { ...scope, modelName: "Fixture" };
+  sections.model = `<model>\nYou are powered by the model Fixture (id: ${scope.model}, provider: ${scope.provider}).\n</model>`;
+  readReviewerEvents(events, selected);
+  assert.throws(
+    () => readReviewerEvents(events, { ...selected, modelName: "Other" }),
+    /prompt/,
+  );
+  sections.unexpected = "additional context";
+  assert.throws(() => readReviewerEvents(events, selected), /prompt/);
+});
+
 const cases = [
   ["wrong API", stream([end({ ...complete, api: "other" })]), /route/],
   [
