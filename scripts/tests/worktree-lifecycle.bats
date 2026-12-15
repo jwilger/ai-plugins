@@ -1,9 +1,12 @@
 #!/usr/bin/env bats
 setup_file() {
-  cargo build --manifest-path "$BATS_TEST_DIRNAME/../../plugins/development-system/components/development-discipline/rust/Cargo.toml"
+  local manifest="$BATS_TEST_DIRNAME/../../plugins/development-system/components/development-discipline/rust/Cargo.toml"
+  cargo build --manifest-path "$manifest" --bin development-discipline-mcp --message-format=json-render-diagnostics >"$BATS_FILE_TMPDIR/build.jsonl"
+  cli=$(jq -er 'select(.reason == "compiler-artifact" and .target.name == "development-discipline-mcp" and .executable != null) | .executable' "$BATS_FILE_TMPDIR/build.jsonl")
+  test -x "$cli"
+  export cli
 }
 setup() {
-  cli="$BATS_TEST_DIRNAME/../../plugins/development-system/components/development-discipline/rust/target/debug/development-discipline-mcp"
   cd "$BATS_TEST_TMPDIR"
   git init -q -b main
   git config user.email test@example.org
