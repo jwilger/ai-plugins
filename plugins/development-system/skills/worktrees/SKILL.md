@@ -44,6 +44,30 @@ root is ignored is not verification. Then use the repository's supported
 bootstrap workflow. Share only immutable or content-addressed caches; copy or
 namespace writable build state. Load secrets from an untracked source instead of
 copying them, and record per-worktree service, database/schema, volume, socket,
-and port namespaces so teardown targets only that worktree. Cleanup is optional
-and must refuse dirty, detached or unpublished, identity-mismatched, running, or
-failed-teardown state rather than force-removing it.
+and port namespaces so teardown targets only that worktree.
+
+## Managed lifetime (Codex and Pi)
+
+Use the plugin's `bin/development-system worktree` from a surviving checkout.
+On Linux use the long-lived Codex or Pi ancestor. If detection fails, supply
+`WORKTREE_OWNER_PID` for that verified harness process, never a transient shell.
+If a sandbox hides ancestors, use the authorized host execution path for
+all lifecycle calls. Stop if ownership cannot be established.
+
+- Run `create NAME TASK` for a new sibling. It sweeps abandoned worktrees first,
+  creates a branch from the primary HEAD and runs Git's bootstrap hook.
+  Keep the final JSON path and claim for this unit. Each additional participant
+  must run `acquire PATH TASK` before use and keep its own claim.
+- Keep claims through dependent reviews, delivery and CI repairs. In finalization
+  on success, failure (including baseline failure), cancellation or abandonment,
+  stop your processes, return to the primary checkout, then run
+  `finish PATH CLAIM HEAD` with the verified full final commit ID.
+  Report reclaimed Cargo bytes and retained paths, reasons and next actions.
+  Keep the original outcome visible even if teardown fails.
+- Use `inventory` before migration. Run `sweep` to retry interrupted cleanup.
+  Require explicit operator confirmation of an idle legacy path and revision
+  before `reclaim PATH --confirmed-idle HEAD`. Age and clean status never prove
+  inactivity. Protect active, ambiguous, locked, mismatched or busy checkouts.
+  After successful teardown, reclaim only verified local disposable Cargo targets
+  on idle trees. Preserve dirty, detached, unpublished and unknown ignored work.
+  Never force removal, delete branches or clean shared caches.

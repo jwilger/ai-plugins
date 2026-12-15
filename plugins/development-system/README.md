@@ -2,7 +2,7 @@
 
 Configured repository development, task tracking, and independent review for Codex.
 
-On Pi 1.10.x for Linux x86_64, the `0.3.0` package candidate supports
+On Pi 1.10.x for Linux x86_64, the `0.4.0` package candidate supports
 GitHub pull-request review and delivery without Codex. It uses the same
 checkpoint format, review coordinator, and Tiber task authority. See the
 [Pi operator guide](../../scripts/development-system/pi-npm-readme.md) for
@@ -10,6 +10,9 @@ resumption, legacy draft readiness, and holds. This does not imply parity
 with every Codex workflow or support other forges. The
 [Pi release runbook](../../docs/development-system-pi-release.md) describes
 publication and verification.
+
+For isolated development on Linux, use the [managed worktree workflow](components/worktrees/README.md)
+to register every participant, finish on all exits and review older build output.
 
 ## Start a project or adopt an existing one
 

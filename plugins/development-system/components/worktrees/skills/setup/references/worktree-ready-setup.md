@@ -29,7 +29,11 @@ behavior tests for the tailored scripts and wrapper, document the optional
 workflow in `AGENTS.md`, and run the repository's setup and baseline tests in a
 new worktree before feature edits.
 
-Cleanup is optional housekeeping. Refuse removal when the worktree is dirty,
-contains a detached or unpublished commit, no longer matches its recorded
-path/branch/HEAD identity, still owns running namespaced services, or teardown
-failed. Never force-remove valuable state.
+Wire the shared `bin/development-system worktree` lifecycle into creation and
+every unit exit per the worktrees skill. Install the bootstrap as a Git
+post-checkout hook and the trusted, idempotent `scripts/worktree-teardown.sh`
+in the primary checkout. Verify service shutdown before releasing ports.
+Record disposable paths in project guidance. Use ignored target/ beside each
+Cargo workspace or nested Cargo.toml with Cargo's CACHEDIR.TAG. Never copy
+compiler output. Keep custom, external or shared target directories outside
+automatic cleanup. Test a cancelled baseline and a concurrent second session.

@@ -115,7 +115,14 @@ const extension: ExtensionFactory = (pi) => {
   });
 
   let activeReview: AbortController | undefined;
-  pi.on("session_shutdown", () => activeReview?.abort());
+  pi.on("session_shutdown", async (event, ctx) => {
+    activeReview?.abort();
+    if (event.reason !== "quit" || !ctx.isProjectTrusted()) return;
+    // Release only this process's claims. A later create retries interruptions.
+    await pi.exec("env", [`WORKTREE_OWNER_PID=${process.pid}`, native, "--worktree", "shutdown"], {
+      cwd: ctx.cwd, timeout: 5000,
+    }).catch(() => undefined);
+  });
 
   async function operate(
     ctx: ExtensionContext,

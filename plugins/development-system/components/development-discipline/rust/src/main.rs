@@ -12139,7 +12139,15 @@ fn review_initial_state_to_wire(initial_state: &ReviewInitialStateFacts) -> Valu
 mod review_replay;
 mod review_yield;
 
+mod worktrees;
 fn main() {
+    if env::args().nth(1).as_deref() == Some("--worktree") {
+        if let Err(error) = worktrees::run(env::args().skip(2).collect()) {
+            eprintln!("worktree: {error}");
+            std::process::exit(2);
+        }
+        return;
+    }
     let arguments = env::args().skip(1).collect::<Vec<_>>();
     if let Some(code) = review_replay::dispatch(&arguments) {
         std::process::exit(code);

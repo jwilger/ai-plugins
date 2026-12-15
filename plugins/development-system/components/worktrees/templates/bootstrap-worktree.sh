@@ -15,19 +15,19 @@ main="$(cd "$common_dir/.." && pwd -P)"
 plugin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 
 # 1. Warm caches (TAILOR the list to the stack).
-for d in target _build deps node_modules .direnv; do
+for d in .download-cache; do
   [ -d "$main/$d" ] && rsync -a "$main/$d/" "$worktree/$d/" 2>/dev/null || true
 done
 
 # 2. Allocate ports + write the per-worktree env (TAILOR which vars/services).
 {
   "$plugin_dir/scripts/worktree-ports.sh" "$worktree"
-  printf 'COMPOSE_PROJECT_NAME=%s\n' "$(basename "$worktree" | tr -c '[:alnum:]' _)"
+  namespace=$(printf '%s' "$worktree" | sha256sum)
+  printf 'COMPOSE_PROJECT_NAME=wt_%s\n' "${namespace:0:24}"
 } >"$worktree/.env.worktree"
 
 # 3. Start services / run setup (TAILOR), e.g.:
-#   set -a; . "$worktree/.env.worktree"; set +a
-#   docker compose up -d
+#   docker compose -f "$compose_file" -p "wt_${namespace:0:24}" up -d
 #   <your-build-tool> setup
 
 touch "$marker"

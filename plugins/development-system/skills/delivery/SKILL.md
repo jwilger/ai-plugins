@@ -95,3 +95,6 @@ When trunk CI failure interrupts WIP, load the [trunk recovery protocol](../../c
 for exact stash identity, unpublished commit handling, index-preserving
 restoration, conflicts and interruption recovery. Keep the single checkout and
 incident-owner boundaries while preserving WIP.
+
+Keep managed worktree claims through dependent delivery and recovery. Follow the
+worktrees skill to finish each claim on every exit, including failure and cancellation.

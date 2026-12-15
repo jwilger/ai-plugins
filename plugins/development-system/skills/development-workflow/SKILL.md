@@ -5,7 +5,7 @@ description: Use when making repository changes, debugging, handling review feed
 
 # Development workflow
 
-Before spawning, use [model-routing](../model-routing/SKILL.md) for model and effort.
+Use model-routing before spawning. For linked checkouts follow worktrees through finalization.
 
 For execution check `workspace-reader.status`. Without valid Git configuration keep guidance advisory. Inspection and host tools remain available.
 

@@ -104,3 +104,6 @@ evidence. `register-exact-sha-ci-monitor`, `monitor-exact-sha-ci`, and
 for local causal work: after the next increment's immediate focused test, the
 successor may enter `failing` or the initial `passing-awaiting-gates-or-review`
 stage while retaining the complete CI observation history.
+
+Keep managed worktree claims through dependent delivery and recovery. Follow the
+worktrees skill to finish each claim on every exit, including failure and cancellation.

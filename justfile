@@ -110,10 +110,13 @@ bats-other:
 worktree-hooks:
     scripts/install-worktree-hooks.sh
 
-# Tear down generated runtime state before removing a linked worktree.
-worktree-teardown path:
-    scripts/worktree-teardown.sh "{{path}}"
-    git worktree remove "{{path}}"
+# Shared lifecycle CLI.
+[positional-arguments]
+worktree *args:
+    cargo run --quiet --manifest-path plugins/development-system/components/development-discipline/rust/Cargo.toml --bin development-discipline-mcp -- --worktree "$@"
+
+worktree-teardown path claim head:
+    just worktree finish {{quote(path)}} {{quote(claim)}} {{quote(head)}}
 
 # Marketplace manifest + formatting validation.
 validate-marketplace:

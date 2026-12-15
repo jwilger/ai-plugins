@@ -10,22 +10,11 @@ if [ "$worktree" != "$top_level" ]; then
   exit 1
 fi
 
-env_file="$worktree/.env.worktree"
-common_dir="$(cd "$(git -C "$worktree" rev-parse --git-common-dir)" && pwd -P)"
+common_dir="$(cd "$(git -C "$worktree" rev-parse --path-format=absolute --git-common-dir)" && pwd -P)"
 registry="$common_dir/worktree-ports.tsv"
 lock="$registry.lock"
 
-if [ -f "$env_file" ]; then
-  set -a
-  # shellcheck disable=SC1090
-  . "$env_file"
-  set +a
-
-  if [ -n "${COMPOSE_PROJECT_NAME:-}" ] && command -v docker >/dev/null 2>&1; then
-    docker compose -p "$COMPOSE_PROJECT_NAME" down --volumes || true
-  fi
-fi
-
+# This repository owns no Compose services. Never execute a checkout's env file.
 if [ -f "$registry" ]; then
   exec 9>"$lock"
   flock 9

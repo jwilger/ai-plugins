@@ -29,4 +29,21 @@ worktree only for an explicit request or separate concurrent mutable work.
 
 ## Harnesses
 
-The guard and scripts are plain shell and are used by Codex.
+Codex and Pi share the Linux lifecycle described in the [worktrees skill](../../skills/worktrees/SKILL.md).
+Use a trusted local repository and cooperating sessions. A process hidden from
+/proc or an unregistered editor may be invisible. Git-lock manually reserved
+checkouts before leaving them idle.
+
+For migration run the following from the primary checkout with the plugin
+launcher on PATH. Review the largest paths first. Sizes are allocated bytes,
+not a guarantee of free space on compressed or shared filesystems.
+
+```sh
+development-system worktree inventory | jq -s 'sort_by(-.bytes)[]'
+```
+
+Check each legacy path with its users, inspect ignored files and compare HEAD.
+Only after confirmation run `development-system worktree reclaim PATH --confirmed-idle HEAD`.
+Re-run inventory and inspect stderr for skipped paths. Reclaimable Cargo
+estimates exclude protected owners. Teardown, identity and filesystem checks
+may still prevent removal. For retained work, resolve the reported cause and retry.

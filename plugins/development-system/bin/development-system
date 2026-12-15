@@ -235,6 +235,13 @@ ensure_current_binaries() {
 }
 
 case "${1:-}" in
+  worktree)
+    shift
+    if [[ -x "$plugin_root/pi/development-discipline-mcp" ]]; then
+      exec "$plugin_root/pi/development-discipline-mcp" --worktree "$@"
+    fi
+    development_system_exec_installed_binary "$plugin_root" development-discipline-mcp --worktree "$@"
+    ;;
   architecture-check)
     shift
     exec node "$plugin_root/scripts/check-architecture-policy.mjs" "$@"

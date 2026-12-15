@@ -62,7 +62,7 @@ under the ignored repo-local `.worktrees/` directory when concurrency or an
 explicit user request calls for one:
 
 ```shell
-git worktree add .worktrees/<branch-name> -b <branch-name>
+just worktree create <branch-name> <task-id>
 ```
 
 Before creating one, compare Git's absolute `--git-dir` and `--git-common-dir`;
@@ -133,14 +133,15 @@ This repo uses `just` as its local command wrapper. The underlying scripts are
 plain shell so the worktrees plugin can adapt to repositories that use Make,
 package-manager scripts, another runner, or no wrapper at all.
 
-There are no long-running services or containers in this repo today, so
-`scripts/worktree-teardown.sh` only loads `.env.worktree` and performs a Docker
-Compose shutdown if a future workflow adds `COMPOSE_PROJECT_NAME`-scoped
-services. Remove worktrees through:
-
-```shell
-just worktree-teardown .worktrees/<branch-name>
-```
+Keep the returned path and claim. Each additional participant must first run
+`just worktree acquire PATH TASK`. Use the long-lived harness ancestor PID
+for WORKTREE_OWNER_PID if auto-detection fails. After dependent work ends,
+including on failure or cancellation, return to the primary checkout and run
+`just worktree-teardown PATH CLAIM HEAD` with your verified final commit ID.
+Teardown releases the port reservation. This repository runs no services.
+Creation sweeps abandoned managed checkouts. Use `just worktree inventory` for
+[legacy migration](plugins/development-system/components/worktrees/README.md)
+and `just worktree sweep` for retries. Never infer inactivity from age.
 
 Port allocation is stable per worktree and recorded under Git's common
 directory. Override defaults with `WORKTREE_PORT_BASE_HTTP`,

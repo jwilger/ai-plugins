@@ -303,6 +303,9 @@ def run():
         assert content["README.md"][1] == tagged_readme
         assert content[DELIVERY_CONTRACT][1] == tagged_delivery_contract
         assert content["bin/development-system"][0] == 0o755
+        assert b'--worktree "$@"' in content["bin/development-system"][1]
+        assert b'"--worktree", "shutdown"' in content["pi/extension.ts"][1]
+        assert b"finish PATH CLAIM HEAD" in content["skills/worktrees/SKILL.md"][1]
         assert content[f"pi/{NATIVE}"] == (0o755, BINARY)
         manifest = read_json(content["package.json"][1], "package.json")
         assert manifest["name"] == "pi-development-system"

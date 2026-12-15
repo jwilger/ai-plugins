@@ -19,7 +19,7 @@ uses shared Tiber receipt publication, not the companion server.
 Do not assume the npm pin is available from a local artifact. **Only after** the
 release has been published on the `experimental` dist-tag and that exact public
 pin has been verified in a clean Pi profile, install it with
-`pi install npm:pi-development-system@0.3.0`. Restart Pi in the intended Git
+`pi install npm:pi-development-system@0.4.0`. Restart Pi in the intended Git
 checkout and check `/development-system doctor` and `/mcp` for the
 session-scoped `development-discipline` server and any reported override.
 When Pi denies project trust, the adapter does not register the server or
@@ -193,7 +193,7 @@ repository with Pi 1.10.x on `PATH`:
 
 ```shell
 nix develop -c python3 scripts/development-system/pi-smoke.py \
-  --npm-tarball /path/to/pi-development-system-0.3.0.tgz --version 0.3.0 --pinned-upgrades
+  --npm-tarball /path/to/pi-development-system-0.4.0.tgz --version 0.4.0 --pinned-upgrades
 ```
 
 This opt-in smoke uses disposable profiles, a loopback registry for the local
@@ -204,7 +204,7 @@ then replaces the real Tiber pin. It checks the other pin, local and remote Git
 refs, the Tiber board, the bound checkpoint and Pi session, and MCP settings
 across each replacement. This does not test migration from a published
 Development System release or verify public availability of the candidate;
-`--public --version 0.3.0` is the separate post-publication install/remove smoke.
+`--public --version 0.4.0` is the separate post-publication install/remove smoke.
 
 To exercise linked-PR review and delivery with the exact packaged binary, use
 an installed Pi 1.10.x package directory (containing `dist/bundle/cli.js`) and a local
@@ -212,7 +212,7 @@ Tiber CLI:
 
 ```shell
 nix develop -c python3 scripts/development-system/pi-linked-review-smoke.py \
-  --npm-tarball /path/to/pi-development-system-0.3.0.tgz --version 0.3.0 \
+  --npm-tarball /path/to/pi-development-system-0.4.0.tgz --version 0.4.0 \
   --tiber /path/to/tiber --pi-package /path/to/installed/pi-coding-agent
 ```
 
@@ -230,3 +230,7 @@ is same-repository GitHub pull requests with Tiber. Review requires an explicit
 supported Pi reviewer route and credential. Other forges, fork PRs, and
 unverified branch-protection shapes are not supported by these Pi operators;
 a hold is not permission to bypass the shared gates.
+
+Use the bundled `bin/development-system worktree` for linked checkout claims.
+Follow the worktrees skill to finish on all unit exits. Trusted Pi quit attempts
+to release this process's claims. Reload and session switching preserve them.
