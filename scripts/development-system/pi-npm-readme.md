@@ -1,13 +1,12 @@
 # Development System for Pi (experimental)
 
-`pi-development-system` is a separately versioned Pi package for **Pi 1.10.x,
-Pi 1.8.x or Pi 1.7.0 on Linux x86_64**. It bundles the Development Discipline executable and a limited
+`pi-development-system` is a separately versioned Pi package for **Pi with built-in MCP extension APIs on Linux x86_64**. It bundles the Development Discipline executable and a limited
 set of shared Development System guidance. It does not need Codex, a startup
 download, or a persistent MCP configuration.
 
 ## Requirements and availability
 
-Use stable Pi 1.10.x, 1.8.x or 1.7.0 with its built-in MCP support enabled.
+Use Pi with its built-in MCP support enabled.
 The shared helpers need Bash, Git, Node.js (Pi requires 22.19 or later), and `jq`.
 Applying approved Git hook configuration also requires Lefthook and the project
 tools selected in setup.

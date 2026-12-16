@@ -1,8 +1,15 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
 import { exchangeReviewerRpc } from "./reviewer-rpc.mjs";
+
+export function resolvePiReviewerCli(packageDir) {
+  return ["dist/bundle/cli.js", "dist/cli.js"]
+    .map((path) => join(packageDir, path))
+    .find((path) => existsSync(path));
+}
 
 const maxPromptBytes = 256 * 1024;
 const systemPrompt =

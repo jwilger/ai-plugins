@@ -99,6 +99,13 @@ jobs:
           [[ "$version" =~ ^$part\.$part\.$part$ ]]
           [ "$filename" = "pi-development-system-$version.tgz" ]
           digest=$(sha256sum "$tarball"); digest=${digest%% *}
+          # Earlier tagged smoke runners still enforce the old Pi allowlist.
+          if [ "$(printf '%s\n' 10.9.1 "${TAG#development-system-v}" | sort -V | head -n1)" = 10.9.1 ]; then
+            npm install --prefix "$RUNNER_TEMP/pi-1.9.1" --no-audit --no-fund \
+              --ignore-scripts @earendil-works/pi-coding-agent@1.9.1
+            PATH="$RUNNER_TEMP/pi-1.9.1/node_modules/.bin:$PATH" \
+              python3 scripts/development-system/pi-smoke.py --npm-tarball "$tarball" --version "$version" --startup-only
+          fi
           npm install --prefix "$RUNNER_TEMP/pi" --no-audit --no-fund \
             --ignore-scripts @earendil-works/pi-coding-agent@1.10.0
           export PATH="$RUNNER_TEMP/pi/node_modules/.bin:$PATH"

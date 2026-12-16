@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  mkdir,
   mkdtemp,
   readFile,
   realpath,
@@ -14,9 +15,23 @@ import { test } from "node:test";
 import {
   piReviewerInputDigest,
   readReviewerEvents,
+  resolvePiReviewerCli,
   runPiReviewer,
 } from "../../plugins/development-system/pi/reviewer-process.mjs";
 import { runJournaledAssignment } from "../../plugins/development-system/scripts/review-assignment-journal.mjs";
+
+test("selects the bundled Pi reviewer CLI with a legacy fallback", async (t) => {
+  const packageDir = await mkdtemp(join(tmpdir(), "pi-cli-fixture-"));
+  t.after(() => rm(packageDir, { recursive: true, force: true }));
+  const bundled = join(packageDir, "dist", "bundle", "cli.js");
+  const legacy = join(packageDir, "dist", "cli.js");
+  assert.equal(resolvePiReviewerCli(packageDir), undefined);
+  await mkdir(join(packageDir, "dist", "bundle"), { recursive: true });
+  await writeFile(legacy, "");
+  assert.equal(resolvePiReviewerCli(packageDir), legacy);
+  await writeFile(bundled, "");
+  assert.equal(resolvePiReviewerCli(packageDir), bundled);
+});
 
 const route = { provider: "openai", model: "exact-reviewer" };
 const scope = {

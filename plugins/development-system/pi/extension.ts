@@ -1,5 +1,4 @@
 import {
-  VERSION,
   type ExtensionContext,
   type ExtensionFactory,
 } from "@earendil-works/pi-coding-agent";
@@ -35,13 +34,16 @@ function binding(ctx: ExtensionContext): string | undefined {
 }
 
 const extension: ExtensionFactory = (pi) => {
+  if (process.platform !== "linux" || process.arch !== "x64") {
+    throw new Error("Experimental Development System requires Linux x86_64.");
+  }
   if (
-    (VERSION !== "1.7.0" && !/^1\.(?:8|10)\.(?:0|[1-9]\d*)$/u.test(VERSION)) ||
-    process.platform !== "linux" ||
-    process.arch !== "x64"
+    typeof pi.getMcpServers !== "function" ||
+    typeof pi.registerMcpServer !== "function" ||
+    typeof pi.unregisterMcpServer !== "function"
   ) {
     throw new Error(
-      "Experimental Development System requires Pi 1.7.0 or a stable Pi 1.8.x or 1.10.x release on Linux x86_64.",
+      "Experimental Development System requires Pi with built-in MCP extension APIs.",
     );
   }
 

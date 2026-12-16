@@ -1,9 +1,8 @@
 import {
   getPackageDir,
-  VERSION,
   type ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { join } from "node:path";
+import { resolvePiReviewerCli } from "./reviewer-process.mjs";
 import { closeReviewedDelivery } from "../scripts/delivery-closure.mjs";
 import { observeReviewedLandedDelivery } from "../scripts/delivery-open-review.mjs";
 import { openReviewedReadyPull } from "../scripts/delivery-ready-pull.mjs";
@@ -322,14 +321,9 @@ export async function terminalReviewCommand(
     const routes = review
       ? terminalReviewCredentials(request.routes, process.env)
       : request.routes;
-    const cli = review
-      ? join(
-          getPackageDir(),
-          "dist",
-          ...(VERSION.startsWith("1.10.") ? ["bundle"] : []),
-          "cli.js",
-        )
-      : undefined;
+    const cli = review ? resolvePiReviewerCli(getPackageDir()) : undefined;
+    if (review && !cli)
+      return report("Could not locate the installed Pi CLI.", false);
     ctx.ui.setStatus(
       "development-system-review",
       review ? "Independent terminal review…" : "Finalizing terminal review…",

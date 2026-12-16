@@ -701,6 +701,32 @@ def smoke(pi, repo, root, env, ds_pin, install, tiber_pin, pinned_upgrades):
     )
 
 
+def smoke_startup(pi, repo, env):
+    result = subprocess.run(
+        [pi, "--mode", "rpc", "--no-session"],
+        cwd=repo,
+        env=env,
+        input='{"id":"startup","type":"get_commands"}\n',
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    events = [json.loads(line) for line in result.stdout.splitlines() if line]
+    commands = {
+        command["name"]
+        for event in events
+        if event.get("id") == "startup" and event.get("success")
+        for command in event["data"]["commands"]
+    }
+    require(
+        {"development-system", "development-system-review"} <= commands
+        and not any(event.get("type") == "extension_error" for event in events),
+        "Packaged extension startup failed:\n" + result.stderr + result.stdout,
+    )
+    print("PASS: Pi loaded the packaged Development System commands", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -716,6 +742,7 @@ def main():
         action="store_true",
         help=f"skip installed companion scenarios (default: public npm:{TIBER})",
     )
+    parser.add_argument("--startup-only", action="store_true", help="check package startup over RPC")
     parser.add_argument(
         "--pinned-upgrades",
         action="store_true",
@@ -725,13 +752,15 @@ def main():
         ),
     )
     args = parser.parse_args()
+    if args.startup_only and (args.pinned_upgrades or args.tiber_tarball or args.without_tiber):
+        parser.error("--startup-only cannot be combined with companion or upgrade options")
     if args.pinned_upgrades and (args.public or args.tiber_tarball or args.without_tiber):
         parser.error("--pinned-upgrades requires --npm-tarball and the public Tiber pins")
     if not re.fullmatch(r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}", args.version):
         parser.error("--version must be an exact stable semver")
     ds_pin = f"{DS}@{args.version}"
     pi = shutil.which("pi")
-    require(pi, "Pi 1.7.0, stable 1.8.x or stable 1.10.x must be installed on PATH")
+    require(pi, "Pi must be installed on PATH")
     tarballs = {
         pin: path
         for pin, path in ((ds_pin, args.npm_tarball), (TIBER, args.tiber_tarball))
@@ -745,11 +774,7 @@ def main():
             )
         registry = stack.enter_context(npm_registry(tarballs)) if tarballs else PUBLIC
         env = isolated_environment(root)
-        version = run(pi, "--version", cwd=root, env=env).strip()
-        require(
-            re.fullmatch(r"1\.(?:7\.0|(?:8|10)\.(?:0|[1-9][0-9]*))", version),
-            f"Expected Pi 1.7.0, stable 1.8.x or stable 1.10.x, found {version}",
-        )
+        pi_version = run(pi, "--version", cwd=root, env=env).strip()
         repo = root / "repo"
         origin = root / "origin.git"
         run("git", "init", "-qb", "main", repo, cwd=root, env=env)
@@ -772,7 +797,7 @@ def main():
 
         def install(pin):
             url = registry if pin in tarballs else PUBLIC
-            print(f"Installing npm:{pin} from {url} on Pi {version}", flush=True)
+            print(f"Installing npm:{pin} from {url} on Pi {pi_version}", flush=True)
             run(
                 pi,
                 "install",
@@ -780,6 +805,11 @@ def main():
                 cwd=repo,
                 env=dict(env, npm_config_registry=url),
             )
+
+        if args.startup_only:
+            install(ds_pin)
+            smoke_startup(pi, repo, env)
+            return
 
         tiber_pin = PREVIOUS_TIBER if args.pinned_upgrades else TIBER
         smoke(
