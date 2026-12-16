@@ -161,6 +161,7 @@
         "agentic_systems": {
           "type": "boolean"
         },
+        "event_modeling": { "type": "boolean" },
         "eval_case_reporting": {
           "type": "boolean"
         }

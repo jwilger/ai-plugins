@@ -2414,3 +2414,48 @@ legacy_publication_receipt() {
   [ "$status" -ne 0 ]
   [ "$(sha256sum "$target")" = "$before" ]
 }
+
+@test "TEML approval must still be present before local delivery" {
+  printf '[features]\nevent_modeling = true\n' >"$repo/.development-system.toml"
+  sed 's/Approved: false/Approved: true/' "$ROOT/plugins/event-modeling/example.teml.yaml" >"$repo/model.teml.yaml"
+  git -C "$repo" add .
+  git -C "$repo" commit -qm approved
+  invoke initialize '{"mode":"local-only","causal_edit":"place order","event_model":"model.teml.yaml#PlaceOrder"}'
+  accepted
+  printf 'implemented\n' >"$repo/source"
+  invoke edit-pass "$(evidence_fields)"
+  accepted
+  invoke lightweight-review-pass "$(evidence_fields '{"route":"local-snapshot"}')"
+  accepted
+  invoke fast-gate-pass "$(evidence_fields)"
+  accepted
+  sed -i 's/Approved: true/Approved: false/' "$repo/model.teml.yaml"
+  invoke local-snapshot-delivery "$(evidence_fields)"
+  [ "$status" -ne 0 ]
+  [[ "$output" == *unapproved* ]]
+  git -C "$repo" restore model.teml.yaml
+  invoke local-snapshot-delivery "$(evidence_fields)"
+  accepted
+}
+
+@test "a modeling exception never carries over to an implementation increment" {
+  printf '[features]\nevent_modeling = true\n' >"$repo/.development-system.toml"
+  cp "$ROOT/plugins/event-modeling/example.teml.yaml" "$repo/model.teml.yaml"
+  git -C "$repo" add .
+  git -C "$repo" commit -qm sketch
+  invoke initialize '{"mode":"local-only","causal_edit":"record approval","event_model":"modeling:human reviewed PlaceOrder"}'
+  accepted
+  sed -i 's/Approved: false/Approved: true/' "$repo/model.teml.yaml"
+  invoke edit-pass "$(evidence_fields)"
+  accepted
+  invoke lightweight-review-pass "$(evidence_fields '{"route":"local-snapshot"}')"
+  accepted
+  invoke fast-gate-pass "$(evidence_fields)"
+  accepted
+  invoke local-snapshot-delivery "$(evidence_fields)"
+  accepted
+  invoke begin-edit "$(evidence_fields '{"causal_edit":"implement order"}')"
+  [[ "$status" != 0 && "$output" == *'justify an exemption'* ]]
+  invoke begin-edit "$(evidence_fields '{"causal_edit":"implement order","event_model":"model.teml.yaml#PlaceOrder"}')"
+  accepted
+}

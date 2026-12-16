@@ -321,7 +321,7 @@ JSON
     (.providerLabels | sort) == ([.providerCompositions[].label] | sort)
       and plugins("codex-gpt-6.2-sol-targeted-plugins") == ["tiber"]
       and plugins("codex-gpt-6.2-sol-no-plugins") == []
-      and plugins("codex-gpt-6.2-sol-full-marketplace") == ["development-system", "hyprland-computer-control", "tiber"]
+      and plugins("codex-gpt-6.2-sol-full-marketplace") == ["development-system", "event-modeling", "hyprland-computer-control", "tiber"]
   ' "$generated_metadata"
   run node - "$generated_config" "$generated_metadata" <<'NODE'
 const fs = require('node:fs');

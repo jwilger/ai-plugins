@@ -1,0 +1,47 @@
+{
+  "kind": "plugin-eval-benchmark",
+  "schemaVersion": 2,
+  "version": 2,
+  "targetKind": "skill",
+  "targetName": "event-modeling",
+  "runner": {
+    "type": "codex-cli",
+    "model": "gpt-6.2-sol",
+    "sandbox": "workspace-write",
+    "approvalPolicy": "never",
+    "extraArgs": ["-c", "model_reasoning_effort=\"medium\""]
+  },
+  "workspace": {
+    "sourcePath": "plugins/event-modeling/skills/event-modeling/.plugin-eval/workspace",
+    "setupMode": "copy",
+    "preserve": "on-failure"
+  },
+  "targetProvisioning": {
+    "mode": "isolated-skill-home"
+  },
+  "verifiers": {
+    "commands": [
+      "test -s review.md",
+      "rg -q 'PlaceOrder' review.md && rg -q 'OrderPlaced' review.md",
+      "rg -qi 'approv' review.md && rg -qi 'duplicate|already|second|again' review.md",
+      "echo '1d1ca0dba545947d3fcdd09e13e4f74d8eb41d87845282ccbc16be288384c3b6  order.teml.yaml' | sha256sum -c -"
+    ]
+  },
+  "notes": [
+    "Run from the repository root. Check the review and verify that the copied model stays unchanged."
+  ],
+  "setupQuestions": [],
+  "scenarios": [
+    {
+      "id": "review-order",
+      "title": "Review an unapproved order",
+      "purpose": "Catch missing decisions before implementation.",
+      "userInput": "Use the event-modeling skill to review order.teml.yaml. Write review.md explaining what the first test should cover, what still needs a business decision for repeated submissions, and whether we can implement under mandatory slice approval. Leave the model untouched.",
+      "successChecklist": [
+        "Identify PlaceOrder and OrderPlaced.",
+        "Ask about duplicate submissions.",
+        "Explain the approval hold."
+      ]
+    }
+  ]
+}

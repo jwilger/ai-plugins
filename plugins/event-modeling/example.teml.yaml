@@ -1,0 +1,19 @@
+apiVersion: teml.org/v-beta-001
+metadata:
+  name: Orders
+aggs:
+  - Order:
+      props: { id: g }
+slices:
+  - PlaceOrder:
+      meta: { Approved: false }
+      agg: Order
+      command:
+        PlaceOrder: { id: g }
+      events:
+        - OrderPlaced: { id: g }
+      specs:
+        - name: First order
+          when: { PlaceOrder: { id: "123" } }
+          then:
+            - OrderPlaced: { id: "123" }

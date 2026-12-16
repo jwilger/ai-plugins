@@ -16,12 +16,14 @@ interface Features {
   tiber: boolean;
   agentic_systems: boolean;
   eval_case_reporting: boolean;
+  event_modeling: boolean;
 }
 
 const disabled: Features = {
   tiber: false,
   agentic_systems: false,
   eval_case_reporting: false,
+  event_modeling: false,
 };
 
 type Project = {
@@ -68,6 +70,7 @@ export async function projectFeatures(
       tiber: doc.features?.tiber === true,
       agentic_systems: doc.features?.agentic_systems === true,
       eval_case_reporting: doc.features?.eval_case_reporting === true,
+      event_modeling: doc.features?.event_modeling === true,
     },
   };
 }

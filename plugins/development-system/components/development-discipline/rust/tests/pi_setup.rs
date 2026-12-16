@@ -931,7 +931,7 @@ fn project_features_is_read_only_and_uses_the_git_top_level() {
         assert_eq!(output.stdout, format!("{value}\n").into_bytes());
         value
     };
-    let disabled = json!({"tiber":false,"agentic_systems":false,"eval_case_reporting":false});
+    let disabled = json!({"tiber":false,"agentic_systems":false,"eval_case_reporting":false,"event_modeling":false});
     assert_eq!(
         probe(),
         json!({"configuration":"absent","features":disabled})
@@ -942,11 +942,13 @@ fn project_features_is_read_only_and_uses_the_git_top_level() {
         probe(),
         json!({"configuration":"configured","features":disabled})
     );
-    let enabled = format!("{PROPOSAL}\n[features]\ntiber = true\neval_case_reporting = true\n");
+    let enabled = format!(
+        "{PROPOSAL}\n[features]\ntiber = true\neval_case_reporting = true\nevent_modeling = true\n"
+    );
     fs::write(&config, &enabled).expect("valid configuration with features");
     assert_eq!(
         probe(),
-        json!({"configuration":"configured","features":{"tiber":true,"agentic_systems":false,"eval_case_reporting":true}})
+        json!({"configuration":"configured","features":{"tiber":true,"agentic_systems":false,"eval_case_reporting":true,"event_modeling":true}})
     );
     let invalid = format!("{enabled}\nsensitive_invalid_field = 'must not be returned'\n");
     fs::write(&config, &invalid).expect("invalid configuration");
@@ -979,7 +981,7 @@ fn project_features_rejects_oversized_regular_files_and_fifos_without_waiting() 
     assert_eq!(probe()["features"]["tiber"], true);
     content.push(b' ');
     fs::write(&config, &content).expect("configuration over size limit");
-    let disabled = json!({"configuration":"invalid","features":{"tiber":false,"agentic_systems":false,"eval_case_reporting":false}});
+    let disabled = json!({"configuration":"invalid","features":{"tiber":false,"agentic_systems":false,"eval_case_reporting":false,"event_modeling":false}});
     assert_eq!(probe(), disabled);
     assert_eq!(
         fs::read(&config).expect("untouched oversized file"),

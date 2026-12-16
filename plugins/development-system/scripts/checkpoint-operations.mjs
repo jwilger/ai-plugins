@@ -733,6 +733,78 @@ function needsLegacyRetest({ record, context }) {
   );
 }
 
+function modelingTool() {
+  const sibling = path.resolve(scriptRoot, "../../event-modeling/bin/teml");
+  if (fs.existsSync(sibling)) return sibling;
+  const home = process.env.CODEX_HOME || path.join(os.homedir(), ".codex");
+  const installed = JSON.parse(
+    execFileSync("codex", ["plugin", "list", "--json"], { encoding: "utf8" }),
+  ).installed;
+  const version = installed.find(
+    (p) => p.pluginId === "event-modeling@ai-plugins" && p.enabled !== false,
+  )?.version;
+  requireThat(
+    /^\d+\.\d+\.\d+$/.test(version),
+    "Install event-modeling@ai-plugins",
+  );
+  return path.join(
+    home,
+    "plugins/cache/ai-plugins/event-modeling",
+    version,
+    "bin/teml",
+  );
+}
+
+function checkModel(root, prior, selection) {
+  const config = path.join(root, ".development-system.toml");
+  const enabled =
+    fs.existsSync(config) &&
+    execFileSync(
+      "python3",
+      [
+        "-I",
+        "-c",
+        'import sys,tomllib; value=tomllib.load(open(sys.argv[1],"rb")).get("features",{}).get("event_modeling",False); sys.exit("Invalid event_modeling") if type(value)!=bool else print(value)',
+        config,
+      ],
+      { encoding: "utf8" },
+    ).trim() === "True";
+  if (!enabled && !prior) return;
+  const binding = selection ?? prior?.binding;
+  requireThat(
+    nonblank(binding),
+    "Event Modeling required: select --slice FILE#Name or --exempt category:reason",
+  );
+  if (
+    /^(documentation|modeling|infrastructure|refactoring):\s*\S/.test(binding)
+  )
+    return { binding };
+  const [file, keys, ...extra] = binding.split("#");
+  requireThat(
+    !extra.length &&
+      file &&
+      !path.isAbsolute(file) &&
+      keys?.split(",").every(nonblank),
+    "Expected FILE#Slice[,Slice]",
+  );
+  const result = JSON.parse(
+    execFileSync(modelingTool(), ["inspect", file, ...keys.split(",")], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "inherit"],
+    }),
+  );
+  requireThat(
+    /^[0-9a-f]{64}$/.test(result.sha256),
+    "Invalid Event Modeling evidence",
+  );
+  requireThat(
+    selection || !prior || prior.sha256 === result.sha256,
+    "Event Modeling approval changed. Reconcile and renew approval before restarting.",
+  );
+  return { binding, sha256: result.sha256 };
+}
+
 function workflowStatus() {
   repositoryRoot = gitText("rev-parse", "--show-toplevel");
   const current = predecessor();
@@ -741,6 +813,7 @@ function workflowStatus() {
     "missing checkpoint or pending publication",
   );
   const { record, context } = current;
+  checkModel(repositoryRoot, context?.event_model);
   const snapshotNow = snapshot(repositoryRoot);
   const source = sourceIdentity(repositoryRoot);
   const unchanged =
@@ -975,6 +1048,10 @@ async function prepare(operationId, operation, inputFile) {
     return { replayed: true, receipt: readJson(receiptPath(operationId)) };
   }
   const expectedKeys = [
+    ...(["initialize", "begin-edit"].includes(operation) &&
+    Object.hasOwn(input, "event_model")
+      ? ["event_model"]
+      : []),
     ...keys,
     "expected_generation",
     "expected_predecessor",
@@ -990,6 +1067,8 @@ async function prepare(operationId, operation, inputFile) {
       receipt.request_sha256 === requestDigest,
       "operation id already used for different input",
     );
+    if (["initialize", "begin-edit"].includes(operation))
+      checkModel(gitText("rev-parse", "--show-toplevel"), receipt.event_model);
     if (guardedReview) requireGuardedReviewReplay(input, operationId);
     return { replayed: true, receipt };
   }
@@ -1019,6 +1098,16 @@ async function prepare(operationId, operation, inputFile) {
   );
   const root = gitText("rev-parse", "--show-toplevel");
   repositoryRoot = root;
+  if (operation === "begin-edit" && current?.context?.event_model)
+    requireThat(
+      nonblank(input.event_model),
+      "Select the approved slices or justify an exemption for this increment",
+    );
+  const eventModel = checkModel(
+    root,
+    current?.context?.event_model,
+    input.event_model,
+  );
   const reviewFence = guardedReview
     ? { ref: input.expected_ref, source_sha256: input.expected_source_sha256 }
     : null;
@@ -1811,6 +1900,7 @@ async function prepare(operationId, operation, inputFile) {
     record,
     source_sha256: source,
     delivery_mode: mode,
+    ...(eventModel ? { event_model: eventModel } : {}),
     evidence_ref: evidence,
     ...(metadataRecovery ? { metadata_recovery: metadataRecovery } : {}),
     ...(reviewFence ? { terminal_review_fence: reviewFence } : {}),

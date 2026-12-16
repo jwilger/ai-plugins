@@ -93,3 +93,10 @@ and explicitly approve the exact sanitized issue before it is posted.
 See [troubleshooting](TROUBLESHOOTING.md) for binary repair, signing, model routing, checkpoint recovery.
 
 See the [marketplace licensing explanation](../../README.md#license).
+
+## Event Modeling
+
+Development discovers TEML models by default. To require approval, preview with
+`setup --enable event-modeling` and include `event_modeling = true` under
+`[features]` in the TOML proposed to setup.preview and setup.apply.
+See the [checkpoint protocol](skills/development-workflow/references/teml.md).

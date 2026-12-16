@@ -1,0 +1,24 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "event-modeling",
+  "version": "1.0.0",
+  "description": "Facilitate Event Modeling workshops and maintain approved TEML slices offline.",
+  "author": {
+    "name": "John Wilger",
+    "email": "john@johnwilger.com"
+  },
+  "license": "AGPL-3.0-or-later",
+  "keywords": ["event-modeling", "teml", "acceptance-tests"],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Event Modeling",
+        "shortDescription": "Facilitate Event Modeling workshops and maintain approved TEML slices offline.",
+        "developerName": "John Wilger",
+        "category": "Developer Tools",
+        "capabilities": ["Read"],
+        "websiteURL": "https://github.com/jwilger/ai-plugins"
+      }
+    }
+  }
+}

@@ -306,6 +306,7 @@ const assertCanary = require('./evals/promptfoo/assert-full-marketplace-canary.c
 const namesOnly = [
   'development-system',
   'tiber',
+  'event-modeling',
   'hyprland-computer-control',
 ].join('\n');
 
@@ -325,6 +326,7 @@ const assertCanary = require('./evals/promptfoo/assert-full-marketplace-canary.c
 const natural = [
   'Development System: Agentic Systems',
   'Tiber: Tasks',
+  'Event Modeling: Event Modeling',
   'Hyprland Computer Control: Computer Control',
 ].join('\n');
 

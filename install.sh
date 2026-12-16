@@ -99,6 +99,7 @@ else
 fi
 run codex plugin add "development-system@$marketplace"
 run codex plugin add "tiber@$marketplace"
+run codex plugin add "event-modeling@$marketplace"
 if [ "$dry_run" = false ]; then
   installed_plugins="$(codex plugin list --json)"
   plugin_data="$(codex -C /tmp mcp list --json | python3 -c '

@@ -8,18 +8,19 @@ screenshots and pointer tasks. Codex and Linux x86_64 are the required targets.
 
 | Plugin                                                                   | Harness   | Description                                                                                  | Version |
 | ------------------------------------------------------------------------ | --------- | -------------------------------------------------------------------------------------------- | ------- |
-| [development-system](plugins/development-system/README.md)               | Codex     | Advisory repository setup, structured multi-agent review, and delivery workflow.             | 10.7.0  |
+| [development-system](plugins/development-system/README.md)               | Codex     | Advisory repository setup, structured multi-agent review, and delivery workflow.             | 10.9.0  |
 | [tiber](plugins/tiber/README.md)                                         | Codex, Pi | Independent Git-backed task board, CLI, MCP server, and dashboard.                           | 1.7.0   |
+| [event-modeling](plugins/event-modeling/README.md)                       | Codex     | Interactive Event Modeling, offline TEML tools and approved slice handoff.                   | 1.0.0   |
 | [hyprland-computer-control](plugins/hyprland-computer-control/README.md) | Codex     | Guarded screenshots and pointer actions for an authorized local Hyprland on Wayland session. | 0.2.0   |
 
 ## Using the marketplace (Codex)
 
 Codex-facing marketplace metadata lives in
 [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json), and each
-plugin has a portable root `plugin.json` manifest and owns its root `mcp.json`.
+plugin has a portable root `plugin.json` manifest and can own a root `mcp.json`.
 Development System registers Development Discipline; Tiber registers its own
 task server. Consuming projects do not need MCP registrations. The installer
-installs both plugins by default. Install or update from `main` with:
+installs these two plugins and Event Modeling by default. Install or update from `main` with:
 
 ```shell
 curl -fsSL https://raw.githubusercontent.com/jwilger/ai-plugins/main/install.sh | sh

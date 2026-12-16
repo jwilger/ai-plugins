@@ -40,6 +40,7 @@ setup_command() {
   local project=.
   local preset=personal-trunk
   local mode=dry-run
+  local feature_event_modeling=false
   local feature_tiber=true
   local feature_agentic_systems=false
   local feature_eval_case_reporting=false
@@ -64,6 +65,7 @@ setup_command() {
             selected=false
           fi
           case "$2" in
+            event-modeling) feature_event_modeling=$selected ;;
             tiber) feature_tiber=$selected ;;
             agentic-systems) feature_agentic_systems=$selected ;;
             eval-case-reporting) feature_eval_case_reporting=$selected ;;
@@ -95,8 +97,8 @@ setup_command() {
     die "development_system.unsupported_preset preset=$preset"
   fi
   printf 'development_system.setup_preview project=%s\n' "$project"
-  printf 'features tiber=%s agentic_systems=%s eval_case_reporting=%s\n' \
-    "$feature_tiber" "$feature_agentic_systems" "$feature_eval_case_reporting"
+  printf 'features tiber=%s agentic_systems=%s eval_case_reporting=%s event_modeling=%s\n' \
+    "$feature_tiber" "$feature_agentic_systems" "$feature_eval_case_reporting" "$feature_event_modeling"
   printf 'use setup.preview followed by setup.apply confirmed=true through development-discipline MCP\n'
   if [[ "$mode" == "dry-run" ]]; then
     return
@@ -125,7 +127,7 @@ inspect_codex_conflicts() {
 
   for codex_config in "$project/.codex/config.toml" "$codex_home/config.toml"; do
     if [[ -f "$codex_config" ]] &&
-      grep -Ev '^\[plugins\."?(development-system|tiber)(@ai-plugins)?"?\]' "$codex_config" |
+      grep -Ev '^\[plugins\."?(development-system|tiber|event-modeling)(@ai-plugins)?"?\]' "$codex_config" |
       grep -Eq '^\[plugins\.[^]]+\]'; then
       warn "conflicting_plugins harness=codex file=$codex_config recommendation=install_development-system_and_tiber"
       found=true

@@ -147,6 +147,8 @@ pub struct FeaturePolicy {
     pub agentic_systems: bool,
     #[serde(default)]
     pub eval_case_reporting: bool,
+    #[serde(default)]
+    pub event_modeling: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

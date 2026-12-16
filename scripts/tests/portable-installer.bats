@@ -36,6 +36,7 @@ teardown() { rm -rf "$TMPROOT"; }
   [[ "$output" == *'codex plugin marketplace add jwilger/ai-plugins --ref main'* ]]
   [[ "$output" == *'codex plugin add development-system@ai-plugins'* ]]
   [[ "$output" == *'codex plugin add tiber@ai-plugins'* ]]
+  [[ "$output" == *'codex plugin add event-modeling@ai-plugins'* ]]
   [[ "$output" == *'codex plugin add github@curated'* ]]
   [[ "$output" == *'codex plugin add coderabbit@curated'* ]]
   [ ! -e "$CODEX_CALL_LOG" ]

@@ -12438,6 +12438,7 @@ fn project_features(cwd: &Path) -> Value {
             tiber: false,
             agentic_systems: false,
             eval_case_reporting: false,
+            event_modeling: false,
         })
     })
 }

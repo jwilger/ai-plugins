@@ -10,7 +10,7 @@
         "source": "local",
         "path": "./plugins/development-system"
       },
-      "version": "10.7.0",
+      "version": "10.9.0",
       "policy": {
         "installation": "AVAILABLE",
         "authentication": "ON_INSTALL"
@@ -38,6 +38,17 @@
       "category": "Developer Tools",
       "description": "Guarded session-local pointer control and screenshots for Hyprland on Wayland.",
       "keywords": ["hyprland", "wayland", "computer-control"]
+    },
+    {
+      "name": "event-modeling",
+      "version": "1.0.0",
+      "description": "Facilitate Event Modeling workshops and maintain approved TEML slices offline.",
+      "keywords": ["event-modeling", "teml", "acceptance-tests"],
+      "category": "Developer Tools",
+      "source": {
+        "source": "local",
+        "path": "./plugins/event-modeling"
+      }
     }
   ]
 }

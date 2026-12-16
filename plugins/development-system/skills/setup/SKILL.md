@@ -5,6 +5,8 @@ description: Use when initializing or reconfiguring development-system. Author t
 
 # Development system setup
 
+When a team requires approved TEML slices, verify event-modeling@ai-plugins is installed and propose `event_modeling = true` under `[features]`. Otherwise leave discovery advisory.
+
 The schema defines acceptable structure; the agent authors the entire project
 configuration. Discovery suggestions are evidence, never a template or command
 whitelist. Inspect the actual and planned layout, ask about missing or ambiguous
